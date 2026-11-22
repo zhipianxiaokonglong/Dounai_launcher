@@ -116,12 +116,15 @@ sha256sum /tmp/c.json <catalog.json>
 | 2 | 2026-11-14 | 修 `signer_fp` 字段与条目 `source_id`，改为 `official-sf` 单源 |
 | 3 | 2026-11-14 | 四个模块重打：`dounai-input 0.2.2`、`omninexus 0.3.5`、`moodvoice 1.0.1`、首次发布的 `dounai-ui 0.3.1`（shell） |
 | 4 | 2026-11-15 | 续期重签，四个条目与哈希均未变，窗口至 2026-11-22；同日发布启动器 `v0.4.0`（GitHub release，不进 catalog） |
+| 5 | 2026-11-22 | 到期后重签，`sequence` 4 → 5，四个条目与哈希均未变，窗口至 2026-11-29；同日发布启动器 `v0.4.1` |
 
 `sequence=3` 中三个数据面模块的 patch 号比上游仓库 `pyproject.toml` 里的版本各高一档。上游改了代码但没有改版本号，而 catalog 的版本单调只看版本串，同版本换哈希不会让已装用户看到更新，所以重新打包时由发布方升 patch。
 
 `dounai-ui` 是首个 shell 包，内容只有 `tauri build --no-bundle` 产出的单个 `dounai.exe`（前端资源已内嵌），入口写 `{module_dir}/dounai.exe`。这也暴露过一处契约缺口：旧规则要求 shell 的 `entry.command` 含 `{install_root}`，而 `{install_root}` 是只读程序根，zip 包解压在 `data_root/instances/<key>/package`，照旧规则打的包一定起不来。契约已改为 `{module_dir}`。
 
-重签用 `scripts/release-catalog.py`，脚本拉现网底稿、`sequence+1`、7 天窗、逐条重算包哈希、调 `sign_catalog` 签名并复验。本次新增一条行为：条目自带的 `expires` 跟着 catalog 顶层窗口一起刷新，只刷顶层会让启动器在 catalog 仍有效时把每个条目都判成过期。
+重签用 `scripts/release-catalog.py`，脚本拉现网底稿、`sequence+1`、7 天窗、逐条重算包哈希、调 `sign_catalog` 签名并复验。条目自带的 `expires` 跟着 catalog 顶层窗口一起刷新，只刷顶层会让启动器在 catalog 仍有效时把每个条目都判成过期。
+
+2026-11-22 重签时新增一条经验：`downloads.sourceforge.net` 会随机选镜像，个别镜像返回截断的包。脚本默认从现网下载包做哈希核对，遇到截断会中止，这是预期行为，不能用 `--update-hashes` 绕过。正确做法是用 SFTP 从 `frs.sourceforge.net` 的源站目录 `modules/` 取回四个 zip，用 `--modules-dir` 让脚本核对本地副本。源站文件的哈希才是发布时的真值。
 
 上传通道是 SFTP 与 `rsync`/`scp`。2026-11-13 已把本机 SSH 公钥登记到 SourceForge，实测 `tonyjh07@frs.sourceforge.net` 认证通过，`/home/frs/project/dounai-releases/` 可上传、列出与删除。上传仍未脚本化，发布时逐次执行。K1 私钥、K5 私钥与上传凭据分开保管，任一泄露都按密钥泄露流程处理。
 
@@ -170,8 +173,8 @@ K1 与 K5 都已生成并内置。模块包与已签名的 `catalog.json` 已上
 | K5 签出的 catalog | 离线验签通过，篡改条目被硬拒 |
 | SourceForge 项目 | 已创建，4 个模块包与 catalog.json 已上传（2026-11-14） |
 | SourceForge 上传通道 | 已实测，SSH 认证与目录写入通过 |
-| 远程 catalog 分发 | 已启用，现网 `sequence=3`，有效期至 2026-11-21 |
-| 真机安装 | 未实测 |
+| 远程 catalog 分发 | 已启用，现网 `sequence=5`，有效期至 2026-11-29 |
+| 真机安装 | 正式安装包在 Win11 虚拟机实测通过，数据根在卸载后保留 |
 
 catalog 过期（或 `sequence` 未推进）时 `refresh_catalog` 返回 `unavailable`，这是 fail-closed，不是故障。
 
