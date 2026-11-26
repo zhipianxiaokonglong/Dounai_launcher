@@ -92,8 +92,16 @@ impl DockerEngine {
 
     /// 构造命令：绝对路径 exe、注入 bin 目录到 PATH、不弹黑窗。
     fn command(&self, args: &[&str]) -> Command {
+        self.command_in(args, None)
+    }
+
+    /// 带工作目录的命令。docker build 的 context 必须是已验签的包目录。
+    fn command_in(&self, args: &[&str], dir: Option<&Path>) -> Command {
         let mut command = Command::new(&self.exe);
         command.args(args);
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
         let mut path = OsString::from(self.bin_dir.as_os_str());
         path.push(";");
         if let Some(existing) = std::env::var_os("PATH") {
@@ -161,7 +169,13 @@ impl DockerEngine {
     ) -> Result<(), DockerError> {
         self.ensure_base_image(base)?;
         let dockerfile_arg = format!("--file={dockerfile}");
-        let output = self.run_args(&["build", "--tag", tag, &dockerfile_arg, "."])?;
+        let output = self
+            .command_in(
+                &["build", "--tag", tag, &dockerfile_arg, "."],
+                Some(context),
+            )
+            .output()
+            .map_err(|e| DockerError::Io(e.to_string()))?;
         if !output.status.success() {
             return Err(DockerError::Failed(Self::output_text(&output)));
         }
@@ -234,6 +248,25 @@ impl DockerEngine {
             return Err(DockerError::Failed(Self::output_text(&output)));
         }
         Ok(Self::output_text(&output))
+    }
+
+    /// 读取镜像的仓库 digest。声明了 base_digest 时用它核对供应链边界。
+    pub fn image_digest(&self, image: &str) -> Result<Option<String>, String> {
+        let output = self
+            .run_args(&["image", "inspect", "--format", "{{index .RepoDigests 0}}", image])
+            .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let text = Self::output_text(&output);
+        Ok(text.split('@').nth(1).map(str::to_string))
+    }
+
+    /// 镜像是否已构建。启动前用它 fail-closed，不静默退回 native。
+    pub fn image_exists(&self, image: &str) -> bool {
+        self.run_args(&["image", "inspect", image])
+            .map(|o| o.status.success())
+            .unwrap_or(false)
     }
 
     /// 列出启动器打过的镜像。清理只认这个前缀，不碰用户镜像。

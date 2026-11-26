@@ -1889,6 +1889,10 @@ fn prepare_instance_env_impl(
     if !instance.role.needs_runtime() {
         return Err(format!("{:?} 角色不需要准备依赖环境", instance.role));
     }
+    // 容器实例：准备期只构建镜像，不建 venv、不跑 uv。
+    if instance.engine == launcher_core::m2::Engine::Docker {
+        return prepare_container_image(instance_id, &instance, state, sink);
+    }
     // `.staging` 路径按实例哈希固定，同一实例并发 prepare 会互删。
     // 锁槽在实例粒度，不同实例的准备仍然并行。
     let slot = state.instance_slot(instance_id);
@@ -1931,6 +1935,66 @@ fn prepare_instance_env_impl(
         }
     })?;
     Ok(prepared.venv_python.to_string_lossy().into_owned())
+}
+
+/// 容器实例的准备期：构建镜像，不碰 uv/venv。
+///
+/// 输入只有随包验签的 Dockerfile；base 镜像从内置镜像源拉取并打本地 tag，
+/// 让 Dockerfile 的 FROM 命中缓存。返回镜像 tag，供 UI 与日志展示。
+fn prepare_container_image(
+    instance_id: &str,
+    instance: &Instance,
+    state: &AppStateV2,
+    sink: Option<launcher_core::env::Sink>,
+) -> Result<String, String> {
+    use crate::docker::DockerEngine;
+    use launcher_core::env::{EnvPhase, EnvProgress};
+
+    let report = |phase: EnvPhase, title: &str| {
+        if let Some(sink) = &sink {
+            sink(EnvProgress::new(phase, title));
+        }
+    };
+
+    report(EnvPhase::Resolve, "检查 Docker 引擎");
+    let engine = DockerEngine::detect().map_err(|e| e.to_string())?;
+    engine.ensure_ready().map_err(|e| e.to_string())?;
+
+    let raw = read_instance_manifest(state, instance)?;
+    let package = launcher_core::m2::manifest::PackageManifest::parse(
+        &serde_json::to_string(&raw).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("实例 manifest 不是合法的 module-v2：{e}"))?;
+    let container = package
+        .container
+        .as_ref()
+        .ok_or_else(|| format!("实例 {instance_id} 没有 container 声明，无法用容器引擎准备"))?;
+
+    report(EnvPhase::Sync, "拉取 base 镜像");
+    let base = engine
+        .ensure_base_image(&container.base_image)
+        .map_err(|e| e.to_string())?;
+
+    if let Some(expected) = &container.base_digest {
+        // base_digest 声明了就核对；不符则拒构建，不让供应链缺口静默通过。
+        let actual = engine.image_digest(&container.base_image)?;
+        if actual.as_deref() != Some(expected.as_str()) {
+            return Err(format!(
+                "base 镜像 digest 不符：期望 {expected}，实际 {}。拒绝构建。",
+                actual.unwrap_or_else(|| "读不到".into())
+            ));
+        }
+    }
+
+    let tag = crate::docker::image_tag(instance_id);
+    let module_dir = state.module_dir(instance);
+    report(EnvPhase::Sync, &format!("构建镜像 {tag}"));
+    engine
+        .build(&module_dir, &container.dockerfile, &tag, &container.base_image)
+        .map_err(|e| format!("镜像构建失败：{e}"))?;
+
+    report(EnvPhase::Done, &format!("镜像就绪（base：{base}）"));
+    Ok(tag)
 }
 
 /* ------------------------------------------------------------------ */

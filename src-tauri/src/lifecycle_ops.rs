@@ -14,7 +14,8 @@ use launcher_core::manifest::{expand_placeholders, ModuleManifestV2, Role};
 use launcher_core::paths::Paths;
 use launcher_core::time::utc_now;
 
-use crate::lifecycle_runtime::StartRequest;
+use crate::docker::{container_name, generate_token, image_tag, DockerEngine};
+use crate::lifecycle_runtime::{ContainerLaunch, StartRequest};
 use crate::process::win::SpawnSpec;
 use crate::state_v2::AppStateV2;
 
@@ -70,8 +71,10 @@ pub fn build_start_request(
     let install_text = state.paths.install_root.to_string_lossy().into_owned();
     let app_local = state.paths.data_root.to_string_lossy().into_owned();
 
-    // shell 跳过环境引擎；数据面必须已有生成好的 venv（启动不重跑 prepare）。
-    let prepared = if instance.role.needs_runtime() {
+    // 容器实例不建 venv：镜像在 prepare 阶段构建好，启动只做 docker run。
+    // native 数据面必须已有生成好的 venv（启动不重跑 prepare）。
+    let is_docker = instance.engine == launcher_core::m2::Engine::Docker;
+    let prepared = if instance.role.needs_runtime() && !is_docker {
         Some(
             launcher_core::verify_instance(&state.paths, &instance.instance_id).map_err(|e| {
                 format!("这个实例的依赖还没装好（{e}）。先在卡片上点「安装依赖」，装完再启动。")
@@ -124,6 +127,21 @@ pub fn build_start_request(
     env.insert("DOUNAI_PORT".into(), port_text.clone());
     prepend_python_path(&mut env, &module_dir);
 
+    // 容器实例：命令不交给 native 执行，改用 Dockerfile 的 CMD。
+    // 宿主端口注入要撤销，否则容器内会改监听分配端口导致映射失效。
+    let container = if is_docker {
+        Some(build_container_launch(
+            state,
+            instance,
+            &package_manifest,
+            port,
+            &data_dir,
+            &module_dir,
+        )?)
+    } else {
+        None
+    };
+
     let working_dir = prepared
         .as_ref()
         .map(|p| p.working_dir.clone())
@@ -175,6 +193,7 @@ pub fn build_start_request(
                 // 子进程输出可能含用户内容，默认丢弃；设置页或日志页打开才接管管道。
                 capture_output: state.child_output(),
             },
+            container,
             health_url,
             contract_url,
             timeout_ms,
@@ -182,6 +201,74 @@ pub fn build_start_request(
             log_dir: Some(state.paths.instance_logs_dir_keyed(&instance.instance_id)),
         },
         manifest: runtime_manifest,
+    })
+}
+
+/// 构造容器启动参数。所有字符串由启动器拼接，manifest 只提供已验签的声明值。
+///
+/// fail-closed 顺序：manifest 有 container 声明 → Docker 可用 → 镜像已构建。
+/// 任何一步不满足都报错，绝不静默退回 native——否则用户以为在用容器。
+fn build_container_launch(
+    state: &AppStateV2,
+    instance: &launcher_core::m2::installed::Instance,
+    manifest: &launcher_core::m2::manifest::PackageManifest,
+    host_port: u16,
+    data_dir: &std::path::Path,
+    module_dir: &std::path::Path,
+) -> Result<ContainerLaunch, String> {
+    use launcher_core::m2::manifest::ContainerSpec;
+
+    let spec: &ContainerSpec = manifest
+        .container
+        .as_ref()
+        .ok_or_else(|| format!("实例 {} 标了 docker 引擎，但 manifest 没有 container 声明", instance.instance_id))?;
+
+    let engine = DockerEngine::detect().map_err(|e| e.to_string())?;
+    engine
+        .ensure_ready()
+        .map_err(|e| format!("引擎未就绪，无法启动容器实例：{e}"))?;
+
+    let tag = image_tag(&instance.instance_id);
+    if !engine.image_exists(&tag) {
+        return Err(format!(
+            "容器镜像还没构建。先在卡片上点「构建镜像」，装完再启动（镜像：{tag}）。"
+        ));
+    }
+
+    // 数据目录挂到第一个 volume_path；其余路径按 data 子目录顺序绑定。
+    let mut volumes: Vec<String> = Vec::new();
+    if let Some(first) = spec.volume_paths.first() {
+        volumes.push(format!("{}:{}", data_dir.to_string_lossy(), first));
+    }
+    // manifest 声明的容器专属变量。端口与 HOST 类键在 core 校验时已拒。
+    let mut env: BTreeMap<String, String> = BTreeMap::new();
+    let data_text = data_dir.to_string_lossy().into_owned();
+    let module_text = module_dir.to_string_lossy().into_owned();
+    for (key, raw) in &spec.env {
+        let expanded = expand_placeholders(
+            raw,
+            &[("data_dir", &data_text), ("module_dir", &module_text)],
+        );
+        env.insert(key.clone(), expanded);
+    }
+
+    // 契约探测 token：manifest 只给键名，值由启动器生成，容器与探测共用。
+    let probe_token = spec.probe_token_env.as_ref().map(|key| {
+        let token = generate_token(&instance.instance_id);
+        env.insert(key.clone(), token.clone());
+        token
+    });
+
+    Ok(ContainerLaunch {
+        engine,
+        container: container_name(&instance.instance_id),
+        image: tag,
+        host_port,
+        internal_port: spec.internal_port,
+        volumes,
+        env,
+        probe_token,
+        log_dir: Some(state.paths.instance_logs_dir_keyed(&instance.instance_id)),
     })
 }
 

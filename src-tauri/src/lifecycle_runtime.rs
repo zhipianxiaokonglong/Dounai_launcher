@@ -38,11 +38,32 @@ pub struct LifecycleEvent {
     pub last_error: Option<String>,
 }
 
+/// 容器实例的启动参数。与 `SpawnSpec` 互斥：有值就走 docker，没有就走 native。
+///
+/// 构造时已把端口映射、挂载、token 与镜像 tag 全部拼好；运行时只做
+/// `docker run` 与轮询，不再读 manifest。
+#[derive(Debug, Clone)]
+pub struct ContainerLaunch {
+    pub engine: crate::docker::DockerEngine,
+    pub container: String,
+    pub image: String,
+    pub host_port: u16,
+    pub internal_port: u16,
+    pub volumes: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
+    /// 契约探测需要 Bearer token 时的值。变量名在 env 里，这里存值。
+    pub probe_token: Option<String>,
+    /// 日志目录，供 `docker logs` 落盘。
+    pub log_dir: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone)]
 pub struct StartRequest {
     pub instance_id: String,
     pub role: Role,
     pub spec: SpawnSpec,
+    /// Some 表示容器实例；此时 `spec` 仅作占位，不用于 spawn。
+    pub container: Option<ContainerLaunch>,
     /// shell 与 auxiliary 为 None，不设健康门禁。
     pub health_url: Option<String>,
     pub contract_url: Option<String>,
@@ -62,12 +83,67 @@ fn lock_child(slot: &Arc<Mutex<Option<Child>>>) -> MutexGuard<'_, Option<Child>>
     slot.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// 存活判定的统一入口。native 靠 Child::try_wait，容器靠 `docker inspect` 轮询。
+/// watcher 与 probe 都只认这个枚举，不各自区分引擎。
+#[derive(Clone)]
+enum AliveSlot {
+    Native(Arc<Mutex<Option<Child>>>),
+    Container(crate::docker::DockerEngine, String),
+}
+
+impl AliveSlot {
+    fn alive(&self) -> bool {
+        match self {
+            Self::Native(slot) => lock_child(slot).is_some(),
+            Self::Container(engine, name) => engine.is_running(name),
+        }
+    }
+
+    /// 退出后清掉容器本体。native 由 Child 与 Job Object 自行回收，无需处理。
+    fn cleanup_exited(&self) {
+        if let Self::Container(engine, name) = self {
+            let _ = engine.remove(name);
+        }
+    }
+
+    /// 退出轮询。native 只在状态切换那一轮返回 Some，容器在停止后返回 Some。
+    fn poll_exit(&self) -> Option<Option<i32>> {
+        match self {
+            Self::Native(slot) => {
+                let mut guard = lock_child(slot);
+                match guard.as_mut() {
+                    Some(child) => match child.try_wait() {
+                        Ok(Some(status)) => {
+                            *guard = None;
+                            Some(status.code())
+                        }
+                        Ok(None) => None,
+                        Err(_) => {
+                            *guard = None;
+                            Some(None)
+                        }
+                    },
+                    None => Some(None),
+                }
+            }
+            Self::Container(engine, name) => {
+                if engine.is_running(name) {
+                    None
+                } else {
+                    Some(engine.exit_code(name))
+                }
+            }
+        }
+    }
+}
+
 fn emit_snapshot(app: &AppHandle, id: &str, snapshot: Option<&Snapshot>) {
     let Some(snap) = snapshot else { return };
     let event = LifecycleEvent {
         instance_id: id.to_string(),
         phase: snap.phase,
-        pid: snap.pid,
+        // 容器实例 attach 时用 0 占位；0 不是合法宿主 pid，界面按「无 pid」显示。
+        pid: snap.pid.filter(|pid| *pid != 0),
         health: snap.health,
         contract: snap.contract,
         exit_code: snap.exit_code,
@@ -114,6 +190,8 @@ fn external_snapshot(id: &str) -> Snapshot {
 pub struct Supervisor {
     lifecycle: Arc<Mutex<LifecycleState>>,
     processes: Mutex<BTreeMap<String, WinProcess>>,
+    /// 容器实例句柄。与 processes 互斥：一个实例只会进其中一张表。
+    containers: Mutex<BTreeMap<String, ContainerLaunch>>,
     roles_by_instance: Mutex<BTreeMap<String, Role>>,
     external: Mutex<BTreeSet<String>>,
     /// 外部实例连续探不到的次数。外部进程退出没有任何事件通知，
@@ -135,6 +213,7 @@ impl Supervisor {
         Ok(Self {
             lifecycle: Arc::new(Mutex::new(LifecycleState::default())),
             processes: Mutex::new(BTreeMap::new()),
+            containers: Mutex::new(BTreeMap::new()),
             roles_by_instance: Mutex::new(BTreeMap::new()),
             external: Mutex::new(BTreeSet::new()),
             external_misses: Mutex::new(BTreeMap::new()),
@@ -167,6 +246,16 @@ impl Supervisor {
             if let Some(raw) = outcome {
                 alive.insert(id, raw);
             }
+        }
+        // 容器进程在 WSL2 VM 里，Job Object 采不到。按「活着但读不到」占位，
+        // 界面显示「—」，与外部实例同口径；容器已退出则不占位。
+        let container_ids: Vec<String> = lock(&self.containers)
+            .iter()
+            .filter(|(_, c)| c.engine.is_running(&c.container))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in container_ids {
+            alive.insert(id, None);
         }
 
         if alive.is_empty() && self.usage.is_empty() {
@@ -214,6 +303,14 @@ impl Supervisor {
     /// 死句柄必须在这里摘掉：进程自己退出后没人清进程表，`contains_key`
     /// 就会一直为真，界面点「启动」被挡成「进程还在运行」，却又不给停止按钮。
     pub fn owns(&self, id: &str) -> bool {
+        {
+            let containers = lock(&self.containers);
+            if let Some(container) = containers.get(id) {
+                if container.engine.is_running(&container.container) {
+                    return true;
+                }
+            }
+        }
         let mut processes = lock(&self.processes);
         match processes.get(id) {
             Some(process) if process.is_alive() => true,
@@ -329,48 +426,104 @@ impl Supervisor {
         // 状态机接受之后才记「start」：并发点击被 AlreadyStarting 挡掉的那些
         // 请求不该在日志里留下看似真的启动记录。
         if let Some(log) = &log {
+            let target = match &request.container {
+                Some(c) => format!("container={} image={}", c.container, c.image),
+                None => format!("program={}", request.spec.program.display()),
+            };
             diag_log::write(
                 log,
                 "lifecycle",
                 &format!(
-                    "start role={:?} program={} health={}",
+                    "start role={:?} {target} health={}",
                     request.role,
-                    request.spec.program.display(),
                     request.health_url.as_deref().unwrap_or("-")
                 ),
             );
         }
 
-        let mut process = match WinProcess::spawn(&request.spec) {
-            Ok(process) => process,
-            Err(error) => {
-                if let Some(log) = &log {
-                    diag_log::write(log, "lifecycle", &format!("spawn failed: {error}"));
+        // 两条路径共用后面的状态机、watcher 与 probe；差异只在 spawn 与存活判定。
+        let (pid, alive, container): (u32, AliveSlot, Option<ContainerLaunch>) =
+            match &request.container {
+                Some(c) => {
+                    let mut args = crate::docker::run_args(
+                        &c.container,
+                        &c.image,
+                        c.host_port,
+                        c.internal_port,
+                        &c.volumes,
+                        &c.env,
+                    );
+                    let run = c
+                        .engine
+                        .run(&args)
+                        .map_err(|e| e.to_string());
+                    // run_args 的实参要借用 args，这里补一次类型标注避免推断歧义。
+                    let _ = &mut args;
+                    match run {
+                        Ok(container_id) => {
+                            if let Some(log) = &log {
+                                diag_log::write(
+                                    log,
+                                    "lifecycle",
+                                    &format!("container started id={container_id}"),
+                                );
+                            }
+                            // 容器没有宿主 pid；attach_process 用 0 占位，快照随后清空。
+                            (
+                                0,
+                                AliveSlot::Container(c.engine.clone(), c.container.clone()),
+                                Some(c.clone()),
+                            )
+                        }
+                        Err(error) => {
+                            if let Some(log) = &log {
+                                diag_log::write(log, "lifecycle", &format!("run failed: {error}"));
+                            }
+                            let mut state = lock(&self.lifecycle);
+                            let _ = state.mark_failed(&id, ticket, &error);
+                            emit_snapshot(&self.app, &id, state.get(&id));
+                            return Err(error);
+                        }
+                    }
                 }
-                let mut state = lock(&self.lifecycle);
-                let _ = state.mark_failed(&id, ticket, &error.to_string());
-                emit_snapshot(&self.app, &id, state.get(&id));
-                return Err(error.to_string());
-            }
-        };
+                None => {
+                    let mut process = match WinProcess::spawn(&request.spec) {
+                        Ok(process) => process,
+                        Err(error) => {
+                            if let Some(log) = &log {
+                                diag_log::write(log, "lifecycle", &format!("spawn failed: {error}"));
+                            }
+                            let mut state = lock(&self.lifecycle);
+                            let _ = state.mark_failed(&id, ticket, &error.to_string());
+                            emit_snapshot(&self.app, &id, state.get(&id));
+                            return Err(error.to_string());
+                        }
+                    };
+                    let pid = process.pid;
+                    if let Some(log) = &log {
+                        diag_log::write(log, "lifecycle", &format!("spawned pid={pid}"));
+                        if let Some((stdout, stderr)) = process.take_output() {
+                            spawn_pump(log.clone(), "stdout", stdout);
+                            spawn_pump(log.clone(), "stderr", stderr);
+                        }
+                    }
+                    let slot = process.watcher_slot();
+                    lock(&self.processes).insert(id.clone(), process);
+                    (pid, AliveSlot::Native(slot), None)
+                }
+            };
 
-        let pid = process.pid;
-        if let Some(log) = &log {
-            diag_log::write(log, "lifecycle", &format!("spawned pid={pid}"));
-            if let Some((stdout, stderr)) = process.take_output() {
-                spawn_pump(log.clone(), "stdout", stdout);
-                spawn_pump(log.clone(), "stderr", stderr);
-            }
-        }
         {
             let mut state = lock(&self.lifecycle);
             state
                 .attach_process(&id, ticket, pid)
                 .map_err(|e| e.to_string())?;
         }
-        self.spawn_watcher(&id, ticket, process.watcher_slot(), log.clone());
-        self.spawn_probe(&id, ticket, &request, process.watcher_slot(), log.clone());
-        lock(&self.processes).insert(id.clone(), process);
+        self.spawn_watcher(&id, ticket, alive.clone(), log.clone());
+        self.spawn_probe(&id, ticket, &request, alive, log.clone());
+        if let Some(container) = container {
+            lock(&self.containers).insert(id.clone(), container);
+        }
         lock(&self.roles_by_instance).insert(id.clone(), request.role);
         if let Some(log) = log {
             lock(&self.logs).insert(id.clone(), log);
@@ -416,16 +569,30 @@ impl Supervisor {
         };
         self.log_line(id, "lifecycle", "stop requested");
 
-        let outcome = {
+        let is_container = lock(&self.containers).contains_key(id);
+        let outcome: Result<(), String> = if is_container {
+            let container = lock(&self.containers).get(id).cloned();
+            match container {
+                Some(c) => c
+                    .engine
+                    .stop(&c.container, GRACEFUL_TIMEOUT.as_secs() as u8)
+                    .and_then(|_| c.engine.remove(&c.container))
+                    .map_err(|e| e.to_string()),
+                None => Ok(()),
+            }
+        } else {
             let processes = lock(&self.processes);
             match processes.get(id) {
                 // 已退出的句柄不必再 taskkill：那只会拿到「找不到进程」，
                 // 把一个早就结束的实例报成停止失败。
-                Some(process) if process.is_alive() => process.stop_graceful(GRACEFUL_TIMEOUT),
+                Some(process) if process.is_alive() => {
+                    process.stop_graceful(GRACEFUL_TIMEOUT).map_err(|e| e.to_string())
+                }
                 _ => Ok(()),
             }
         };
         lock(&self.processes).remove(id);
+        lock(&self.containers).remove(id);
         // 停止即抹掉占用历史：留着上一轮的数值等于把旧读数冒充当前占用。
         self.usage.forget(id);
         match &outcome {
@@ -488,6 +655,16 @@ impl Supervisor {
                 ids.push(id);
             }
         }
+        let containers: Vec<String> = lock(&self.containers)
+            .iter()
+            .filter(|(_, c)| c.engine.is_running(&c.container))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in containers {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
         ids.iter().filter_map(|id| self.stop(id).ok()).collect()
     }
 
@@ -495,31 +672,17 @@ impl Supervisor {
         &self,
         id: &str,
         ticket: u64,
-        slot: Arc<Mutex<Option<Child>>>,
+        slot: AliveSlot,
         log: Option<SharedLog>,
     ) {
         let state = self.lifecycle.clone();
         let app = self.app.clone();
         let id = id.to_string();
         std::thread::spawn(move || loop {
-            let outcome = {
-                let mut guard = lock_child(&slot);
-                match guard.as_mut() {
-                    Some(child) => match child.try_wait() {
-                        Ok(Some(status)) => {
-                            *guard = None;
-                            Some(status.code())
-                        }
-                        Ok(None) => None,
-                        Err(_) => {
-                            *guard = None;
-                            Some(None)
-                        }
-                    },
-                    None => Some(None),
-                }
-            };
+            let outcome = slot.poll_exit();
             if let Some(code) = outcome {
+                // 退出码已经读到，容器本体可以回收。native 的 Child 由 Drop 处理。
+                slot.cleanup_exited();
                 if let Some(log) = &log {
                     let text = match code {
                         Some(code) => format!("exited code={code}"),
@@ -545,7 +708,7 @@ impl Supervisor {
         id: &str,
         ticket: u64,
         request: &StartRequest,
-        slot: Arc<Mutex<Option<Child>>>,
+        slot: AliveSlot,
         log: Option<SharedLog>,
     ) {
         let state = self.lifecycle.clone();
@@ -553,6 +716,10 @@ impl Supervisor {
         let id = id.to_string();
         let health_url = request.health_url.clone();
         let contract_url = request.contract_url.clone();
+        let auth_token = request
+            .container
+            .as_ref()
+            .and_then(|c| c.probe_token.clone());
         let role = request.role;
         let single = Duration::from_millis(request.timeout_ms.clamp(100, 3000));
         // 启动预算来自 roles 契约，不再用固定的 4 秒：Python 冷启动常常更久，
@@ -568,7 +735,7 @@ impl Supervisor {
                 .ok();
             // 进程已经退出就别再探到预算耗尽：启动即崩溃时白跑几十秒，
             // 还会在日志里留下一条误导性的「探测超时」。
-            let alive = || lock_child(&slot).is_some();
+            let alive = || slot.alive();
 
             // 先只等 health：没起来就探契约，每次都要白等一个请求超时。
             let health = match (&client, &health_url) {
@@ -577,7 +744,7 @@ impl Supervisor {
             };
             let contract = match (&client, &contract_url) {
                 (Some(client), Some(url)) if health == ProbeState::Healthy => {
-                    probe_contract(client, url, role, deadline, &alive)
+                    probe_contract(client, url, role, deadline, &alive, auth_token.as_deref())
                 }
                 _ => health,
             };
@@ -710,11 +877,20 @@ fn probe_contract(
     role: Role,
     deadline: Instant,
     alive: &dyn Fn() -> bool,
+    token: Option<&str>,
 ) -> ProbeState {
     let started = Instant::now();
     loop {
         // 这里要读 JSON，正文由 `json()` 读完，不再手工 drain。
-        if let Some(response) = probe_get(client, url) {
+        // input 的契约端点在无 token 时返回 401，容器模式由启动器注入 token。
+        let request = client
+            .get(url)
+            .header(reqwest::header::CONNECTION, "close");
+        let request = match token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        };
+        if let Some(response) = request.send().ok() {
             if response.status().is_success() {
                 if let Ok(document) = response.json::<Value>() {
                     return match evaluate(role, &document) {
