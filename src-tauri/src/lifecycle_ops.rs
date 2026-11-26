@@ -425,6 +425,7 @@ mod tests {
             confirmed_at: "2026-01-01T00:00:00Z".into(),
             installed_at: "2026-01-01T00:00:00Z".into(),
             source_kind: launcher_core::m2::InstanceSourceKind::Zip,
+            engine: launcher_core::m2::Engine::Native,
             source_path: None,
             source_id: None,
             git: None,

@@ -25,7 +25,7 @@ use launcher_core::m2::retention::RetentionPolicy;
 use launcher_core::m2::source::{SourceAdapter, SourceError};
 use launcher_core::m2::sources::{SourceClass, SourceEntry};
 use launcher_core::m2::trust::{classify, ClassifyContext, TrustStore};
-use launcher_core::m2::{fingerprint, Category, InstanceSourceKind, Verdict};
+use launcher_core::m2::{fingerprint, Category, Engine, InstanceSourceKind, Verdict};
 use launcher_core::manifest::Role;
 use launcher_core::security::sha256_hex;
 use launcher_core::signature::canonical_payload;
@@ -632,6 +632,7 @@ fn incompatible_contract_does_not_activate_and_cleanup_respects_boundaries() {
                 confirmed_at: NOW.into(),
                 installed_at: NOW.into(),
                 source_kind: InstanceSourceKind::Zip,
+                engine: Engine::Native,
                 source_path: None,
                 source_id: None,
                 git: None,

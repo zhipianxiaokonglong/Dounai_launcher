@@ -150,7 +150,7 @@ impl RetentionPolicy {
 mod tests {
     use super::*;
     use crate::m2::installed::Instance;
-    use crate::m2::{Category, InstanceSourceKind, Verdict};
+    use crate::m2::{Category, Engine, InstanceSourceKind, Verdict};
     use crate::manifest::Role;
 
     fn instance(id: &str, version: &str, pinned: bool) -> Instance {
@@ -166,6 +166,7 @@ mod tests {
             confirmed_at: "2026-01-01T00:00:00Z".into(),
             installed_at: "2026-01-01T00:00:00Z".into(),
             source_kind: InstanceSourceKind::Zip,
+            engine: Engine::Native,
             source_path: None,
             source_id: None,
             git: None,

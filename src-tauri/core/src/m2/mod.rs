@@ -113,6 +113,16 @@ pub enum InstanceSourceKind {
     Dir,
 }
 
+/// 实例运行引擎。缺省 native，读档时没有这个字段的老实例一律按 native 处理。
+/// 设为 docker 要求 manifest 声明了 container 段；只有声明不自动切换。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Engine {
+    #[default]
+    Native,
+    Docker,
+}
+
 impl InstanceSourceKind {
     /// 装包层从这里把 installed.json 的 source_kind 填进 EnvOptions，
     /// 避免 zip 实例误走 dir 的「允许重解析」分支。

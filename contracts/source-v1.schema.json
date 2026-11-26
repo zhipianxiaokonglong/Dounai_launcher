@@ -88,6 +88,11 @@
           "enum": ["zip", "dir"],
           "description": "由启动器判定。zip 含本地 zip 导入，dir 含本地文件夹与 Git 仓库。"
         },
+        "engine": {
+          "enum": ["native", "docker"],
+          "default": "native",
+          "description": "运行引擎。缺省 native，读档的老实例按 native 处理，不迁移。设为 docker 要求实例自带 container 声明；仅有声明不会自动切换，用户须显式选。"
+        },
         "source_path": {
           "type": ["string", "null"],
           "description": "dir 实例为源码目录绝对路径；zip 实例为本地导入时的 zip 路径，远端下载时为 null。"

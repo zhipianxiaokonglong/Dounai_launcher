@@ -46,6 +46,32 @@ pub struct PackageEntry {
     pub health: Option<HealthSpec>,
 }
 
+/// 可选的容器运行声明。随模块包一起受 K1 验签。
+///
+/// 只描述「怎么构建和运行这个包」，不持有任何启动器侧状态。
+/// 端口映射、探针 token 与镜像源由桌面壳决定，不进这里。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerSpec {
+    /// 包内相对路径，指向随包验签的 Dockerfile。
+    pub dockerfile: String,
+    /// Dockerfile 第一行 FROM 的镜像引用。
+    pub base_image: String,
+    /// 容器内监听端口。
+    pub internal_port: u16,
+    /// 可选。声明后核对拉到的 base 镜像 digest。
+    #[serde(default)]
+    pub base_digest: Option<String>,
+    /// 容器内需要挂载实例数据目录的路径。
+    #[serde(default)]
+    pub volume_paths: Vec<String>,
+    /// 容器专属环境变量。
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// 契约探测 Bearer token 所在的变量名。只写键名，值由启动器生成。
+    #[serde(default)]
+    pub probe_token_env: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignatureBlock {
     pub algo: String,
@@ -83,6 +109,8 @@ pub struct PackageManifest {
     pub files: BTreeMap<String, String>,
     #[serde(default)]
     pub runtime: Option<RuntimeSpec>,
+    #[serde(default)]
+    pub container: Option<ContainerSpec>,
     #[serde(default)]
     pub signature: Option<SignatureBlock>,
     #[serde(default)]
@@ -159,6 +187,9 @@ impl PackageManifest {
                 return Err(M2Error::Invalid(format!("非法的环境变量键名：{key}")));
             }
         }
+        if let Some(container) = &self.container {
+            self.validate_container(container)?;
+        }
         for (path, hash) in &self.files {
             validate_relative_path(path)?;
             if !is_hash(hash) {
@@ -183,6 +214,55 @@ impl PackageManifest {
         self.signature
             .as_ref()
             .is_some_and(SignatureBlock::is_signed)
+    }
+
+    /// 容器声明的关键约束。ajv 在 CI 做完整校验，这里挡住影响构建与安全判定的项。
+    fn validate_container(&self, c: &ContainerSpec) -> Result<(), M2Error> {
+        if matches!(self.role, Role::Shell | Role::Auxiliary) {
+            return Err(M2Error::Invalid(
+                "shell 与 auxiliary 不得声明 container".into(),
+            ));
+        }
+        validate_relative_path(&c.dockerfile)?;
+        if c.base_image.trim().is_empty() || c.base_image.len() > 256 {
+            return Err(M2Error::Invalid("base_image 长度非法".into()));
+        }
+        if c.internal_port == 0 {
+            return Err(M2Error::Invalid("container.internal_port 不能为 0".into()));
+        }
+        if let Some(digest) = &c.base_digest {
+            if !is_hash(digest) {
+                return Err(M2Error::Invalid("base_digest 格式非法".into()));
+            }
+        }
+        for path in &c.volume_paths {
+            if !path.starts_with('/') || path.contains("..") || path.contains('\\') {
+                return Err(M2Error::Invalid(format!("非法的容器挂载路径：{path}")));
+            }
+        }
+        for key in c.env.keys() {
+            if !valid_env_key(key) || reserved_env_key(key) {
+                return Err(M2Error::Invalid(format!("非法的容器环境变量键名：{key}")));
+            }
+            if key.ends_with("_PORT") || key.ends_with("_HOST") || key == "PORT" || key == "HOST" {
+                return Err(M2Error::Invalid(format!(
+                    "容器端口与监听地址由 Dockerfile 决定，不得在 container.env 设置：{key}"
+                )));
+            }
+        }
+        if let Some(token_key) = &c.probe_token_env {
+            if !valid_env_key(token_key) {
+                return Err(M2Error::Invalid(format!("非法的 probe_token_env 键名：{token_key}")));
+            }
+        }
+        // Dockerfile 必须在 files 清单里受签，否则 K1 验签覆盖不到构建输入。
+        if !self.files.contains_key(&c.dockerfile) {
+            return Err(M2Error::Invalid(format!(
+                "container.dockerfile 不在 files 清单里，无法受签：{}",
+                c.dockerfile
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -281,11 +361,12 @@ mod tests {
         // 安装侧却报「非法的包内路径」，包被自己的工具链拒收。
         let mut value: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
         value["files"] = serde_json::json!({
+            "Dockerfile": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
             ".dockerignore": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
             "src/.keep": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
         });
         let parsed = PackageManifest::parse(&value.to_string()).unwrap();
-        assert_eq!(parsed.files.len(), 2);
+        assert_eq!(parsed.files.len(), 3);
     }
 
     #[test]
@@ -319,7 +400,44 @@ mod tests {
         value["entry"]["health"] = serde_json::json!(null);
         value["ports"] = serde_json::json!([]);
         value.as_object_mut().unwrap().remove("runtime");
+        value.as_object_mut().unwrap().remove("container");
         value
+    }
+
+    /// 样例的 container 段必须能解析，dockerfile 在 files 清单里受签。
+    #[test]
+    fn container_spec_parses_from_example() {
+        let m = PackageManifest::parse(EXAMPLE).unwrap();
+        let c = m.container.as_ref().expect("omninexus 样例应有 container 段");
+        assert_eq!(c.dockerfile, "Dockerfile");
+        assert_eq!(c.base_image, "python:3.13-slim");
+        assert_eq!(c.internal_port, 8000);
+        assert_eq!(c.env.get("OMNI_ALLOW_INSECURE_BIND").map(String::as_str), Some("1"));
+        assert!(m.files.contains_key(&c.dockerfile));
+    }
+
+    #[test]
+    fn container_rejects_unsigned_dockerfile() {
+        let mut value: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+        value["files"] = serde_json::json!({});
+        let err = PackageManifest::parse(&value.to_string()).unwrap_err();
+        assert!(format!("{err:?}").contains("不在 files 清单"), "实际：{err:?}");
+    }
+
+    #[test]
+    fn container_rejects_shell_and_port_env() {
+        let mut shell = shell_manifest("{module_dir}/dounai.exe");
+        shell["container"] = serde_json::json!({
+            "dockerfile": "Dockerfile",
+            "base_image": "python:3.12-slim",
+            "internal_port": 8000,
+            "files": {}
+        });
+        assert!(PackageManifest::parse(&shell.to_string()).is_err());
+
+        let mut port: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+        port["container"]["env"] = serde_json::json!({ "OMNI_PORT": "8102" });
+        assert!(PackageManifest::parse(&port.to_string()).is_err());
     }
 
     #[test]

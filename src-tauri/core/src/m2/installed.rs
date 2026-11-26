@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::m2::catalog::CatalogState;
-use crate::m2::{Category, InstanceSourceKind, M2Error, Verdict, STANDBY_PORT_BASE};
+use crate::m2::{Category, Engine, InstanceSourceKind, M2Error, Verdict, STANDBY_PORT_BASE};
 use crate::manifest::Role;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +38,9 @@ pub struct Instance {
     pub confirmed_at: String,
     pub installed_at: String,
     pub source_kind: InstanceSourceKind,
+    /// 运行引擎。缺省 native；老实例读档时按 native 处理，不迁移。
+    #[serde(default)]
+    pub engine: Engine,
     pub source_path: Option<String>,
     /// 从 catalog 源安装的实例记录来源 id；本地 zip / dir 导入为 None。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -305,6 +308,7 @@ mod tests {
             confirmed_at: "2026-01-01T00:00:00Z".into(),
             installed_at: "2026-01-01T00:00:00Z".into(),
             source_kind: InstanceSourceKind::Zip,
+            engine: Engine::Native,
             source_path: None,
             source_id: None,
             git: None,

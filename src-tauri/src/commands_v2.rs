@@ -1458,6 +1458,8 @@ fn commit_install(
         confirmed_at: now.clone(),
         installed_at: now,
         source_kind: InstanceSourceKind::Zip,
+        // 新装实例一律 native；容器是用户显式选择，不由安装流程代劳。
+        engine: launcher_core::m2::Engine::Native,
         source_path: None,
         source_id: source.map(|s| s.source_id.clone()),
         git: None,
@@ -2914,6 +2916,7 @@ fn add_local_dir(
         confirmed_at: now.clone(),
         installed_at: now,
         source_kind: InstanceSourceKind::Dir,
+        engine: launcher_core::m2::Engine::Native,
         source_path: Some(canonical.to_string_lossy().into_owned()),
         source_id: None,
         git: Some(observed.to_git_observation()),

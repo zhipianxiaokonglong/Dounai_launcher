@@ -21,6 +21,13 @@
     "health": { "url": "http://127.0.0.1:8102/v1/healthz", "timeout_ms": 3000 }
   },
   "ports": [8102],
+  "container": {
+    "dockerfile": "Dockerfile",
+    "base_image": "python:3.13-slim",
+    "internal_port": 8000,
+    "volume_paths": ["/app/data"],
+    "env": { "OMNI_ALLOW_INSECURE_BIND": "1" }
+  },
   "permissions": {
     "network": [],
     "filesystem": ["{data_dir}/omninexus"],
@@ -31,6 +38,8 @@
     "title": "模型厂商（LLM）",
     "web_ui": { "path": "/settings", "label": "模型厂商设置", "requires_running": true, "embed": true }
   },
-  "files": {},
+  "files": {
+    "Dockerfile": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
   "signature": null
 }

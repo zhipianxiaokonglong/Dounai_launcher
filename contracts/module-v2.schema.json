@@ -107,6 +107,74 @@
         }
       }
     },
+    "container": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dockerfile", "base_image", "internal_port"],
+      "properties": {
+        "dockerfile": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._/-]+$",
+          "not": {
+            "anyOf": [
+              { "pattern": "^/" },
+              { "pattern": "(^|/)\\.\\.(/|$)" },
+              { "pattern": "\\\\" }
+            ]
+          },
+          "description": "包内相对路径，指向随包验签的 Dockerfile。绝对路径、反斜杠与 .. 段都拒绝。"
+        },
+        "base_image": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Dockerfile 第一行 FROM 的镜像引用，如 python:3.12-slim。启动器据此在内置镜像源上拉取并打本地 tag，使 FROM 命中缓存。"
+        },
+        "internal_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "容器内监听端口。启动器把宿主规范端口映射到这个端口，探测仍走宿主端口。"
+        },
+        "base_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "description": "可选。声明后启动器核对拉到的 base 镜像 digest，不符则拒构建。供应链边界：K1 只签 Dockerfile，base 镜像不在签名链上。"
+        },
+        "volume_paths": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^/(?:[A-Za-z0-9._-]+/?)*$" },
+          "default": [],
+          "description": "容器内需要挂载实例数据目录的路径，如 /app/data。启动器把实例数据目录绑定到第一项，其余按序绑定 data 子目录。"
+        },
+        "env": {
+          "type": "object",
+          "propertyNames": {
+            "allOf": [
+              { "pattern": "^[A-Z_][A-Z0-9_]*$" },
+              {
+                "not": {
+                  "anyOf": [
+                    { "pattern": "^UV_" },
+                    { "pattern": "^(?:PATH|PYTHONHOME|PYTHONPATH|VIRTUAL_ENV|CONDA_PREFIX|CONDA_DEFAULT_ENV|SYSTEMROOT|TEMP|TMP)$" },
+                    { "pattern": "^(?:.*_PORT|.*_HOST|PORT|HOST)$" }
+                  ]
+                }
+              }
+            ]
+          },
+          "additionalProperties": { "type": "string" },
+          "description": "容器专属环境变量，只注入容器进程，不写宿主。键名规则与 entry.env 一致。端口与监听地址由启动器和 Dockerfile 决定，这里不得写 PORT、HOST 结尾的变量。"
+        },
+        "probe_token_env": {
+          "type": "string",
+          "pattern": "^[A-Z_][A-Z0-9_]*$",
+          "description": "可选。契约探测需要 Bearer token 时，声明存放 token 的环境变量名。启动器生成随机 token 注入容器并在探测时带上，manifest 只写键名不写值。"
+        }
+      },
+      "description": "可选。声明后该实例可用本机 Docker 引擎运行。仅 input、llm、output 合法；Dockerfile 必须在 files 清单里受签。"
+    },
     "entry": {
       "type": "object",
       "additionalProperties": false,
@@ -259,6 +327,11 @@
     {
       "if": { "properties": { "role": { "not": { "const": "auxiliary" } } }, "required": ["role"] },
       "then": { "not": { "required": ["auxiliary_kind"] } }
+    },
+    {
+      "if": { "properties": { "role": { "enum": ["shell", "auxiliary"] } }, "required": ["role"] },
+      "then": { "not": { "required": ["container"] } },
+      "description": "shell 是本地桌面应用，auxiliary 端口动态分配，两者都不做容器化。"
     },
     {
       "not": {

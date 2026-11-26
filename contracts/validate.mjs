@@ -176,8 +176,39 @@ for (const { file, data } of samples) {
   expect(`${file} 的 depends_on 与 roles-v1.json 一致`, JSON.stringify(data.depends_on) === JSON.stringify(r.depends_on));
   expect(`${file} 未自述启动器侧字段`,
     !['instance_id', 'source_kind', 'publisher_fp', 'trust', 'official'].some((k) => k in data));
-  expect(`${file} 的 dir 实例可用空 files 清单`, Object.keys(data.files).length === 0);
+  if (data.container) {
+    expect(`${file} 的 Dockerfile 在 files 清单里受签`,
+      typeof data.files[data.container.dockerfile] === 'string'
+      && /^sha256:[0-9a-f]{64}$/.test(data.files[data.container.dockerfile]));
+  } else {
+    expect(`${file} 的 dir 实例可用空 files 清单`, Object.keys(data.files).length === 0);
+  }
 }
+
+report.push('== container 段 ==');
+const containerSamples = samples.filter(({ data }) => data.container);
+expect('三个数据面样例声明 container', containerSamples.length === 3,
+  containerSamples.map(({ file }) => file).join(','));
+for (const { file, data } of containerSamples) {
+  const c = data.container;
+  expect(`${file} 的 container 只在数据面`, ['input', 'llm', 'output'].includes(data.role), data.role);
+  expect(`${file} 的 internal_port 落在容器内 8000`, c.internal_port === 8000, String(c.internal_port));
+  expect(`${file} 的 dockerfile 是包内相对路径`, /^[A-Za-z0-9._/-]+$/.test(c.dockerfile)
+    && !c.dockerfile.startsWith('/') && !c.dockerfile.includes('..'), c.dockerfile);
+  expect(`${file} 的 container.env 不含端口变量`,
+    !Object.keys(c.env || {}).some((k) => /(?:^EMOTION_TTS_PORT$|^OMNI_PORT$|^DOUNAI_PORT$|^PORT$)/.test(k)));
+  expect(`${file} 的 probe_token_env 只写键名`,
+    c.probe_token_env === undefined || /^[A-Z_][A-Z0-9_]*$/.test(c.probe_token_env));
+}
+const noContainer = samples.filter(({ data }) => !data.container).map(({ file }) => file);
+expect('shell 与 auxiliary 样例不声明 container',
+  noContainer.length === 2 && noContainer.includes('dounai-ui.v2.json')
+  && noContainer.includes('dounai-memory-reserved.v2.json'), noContainer.join(','));
+rejects('module-v2 拒绝 shell 声明 container', {
+  ...samples[3].data, container: {
+    dockerfile: 'Dockerfile', base_image: 'python:3.12-slim', internal_port: 8000
+  }
+}, moduleSchema);
 
 report.push('== 负例必须被拒 ==');
 const base = samples[1].data;
@@ -203,6 +234,15 @@ const shellClone = (command) => JSON.parse(JSON.stringify({
 rejects('shell 缺 {module_dir} 被拒', shellClone('dounai.exe'), moduleSchema);
 rejects('shell 指回只读程序根 {install_root} 被拒', shellClone('{install_root}/Dounai/dounai.exe'), moduleSchema);
 validates('dir 实例 files 为 {} 仍通过', clone({ files: {} }), moduleSchema);
+rejects('module-v2 拒绝 container.dockerfile 含路径穿越', clone({
+  container: { ...base.container, dockerfile: '../Dockerfile' }
+}), moduleSchema);
+rejects('module-v2 拒绝 container.env 含小写键', clone({
+  container: { ...base.container, env: { omni_port: '8000' } }
+}), moduleSchema);
+rejects('module-v2 拒绝 container.env 含端口变量', clone({
+  container: { ...base.container, env: { OMNI_PORT: '8102' } }
+}), moduleSchema);
 
 report.push('== 其余四份 schema 的可用性 ==');
 const catalogSig = (patch = {}) => ({
@@ -245,6 +285,25 @@ const installed = {
   catalog_state: { sequence: 1, expires: TIME, last_seen_version: {} }
 };
 validates('source-v1.schema.json 接受 zip 实例', installed, sourceSchema);
+validates('source-v1 缺省 engine 等价于 native', installed, sourceSchema);
+validates('source-v1 接受显式 engine=docker', {
+  ...installed,
+  instances: {
+    ...installed.instances,
+    'dounai/omninexus@stable@main': {
+      ...installed.instances['dounai/omninexus@stable@main'], engine: 'docker'
+    }
+  }
+}, sourceSchema);
+rejects('source-v1 拒绝未知 engine', {
+  ...installed,
+  instances: {
+    ...installed.instances,
+    'dounai/omninexus@stable@main': {
+      ...installed.instances['dounai/omninexus@stable@main'], engine: 'wsl'
+    }
+  }
+}, sourceSchema);
 rejects('source-v1 拒绝 auxiliary 出现在 active',
   { ...installed, active: { ...installed.active, auxiliary: 'x' } }, sourceSchema);
 const dirInstance = JSON.parse(JSON.stringify(installed));
@@ -525,7 +584,7 @@ expect('chains-v1 不含默认链路标记，默认链路由实例表隐式生�
   && chainsExample.chains.every((c) => !('is_default' in c)));
 
 // 断言数量固定。误删或跳过断言时，不能只靠 failed 判绿。
-const EXPECTED_ASSERTIONS = 154;
+const EXPECTED_ASSERTIONS = 178;
 const count = report.filter((x) => x.startsWith('通过') || x.startsWith('失败')).length;
 console.log(report.join('\n'));
 console.log('');

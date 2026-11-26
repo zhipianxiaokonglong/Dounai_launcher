@@ -21,6 +21,13 @@
     "health": { "url": "http://127.0.0.1:8101/healthz", "timeout_ms": 3000 }
   },
   "ports": [8101],
+  "container": {
+    "dockerfile": "Dockerfile",
+    "base_image": "python:3.12-slim",
+    "internal_port": 8000,
+    "volume_paths": ["/app/data"],
+    "probe_token_env": "DOUNAI_API_TOKEN"
+  },
   "permissions": {
     "network": [],
     "filesystem": ["{data_dir}/input"],
@@ -31,6 +38,8 @@
     "title": "输入层厂商（ASR / 多模态）",
     "web_ui": { "path": "/", "label": "输入层控制台", "requires_running": true, "embed": true }
   },
-  "files": {},
+  "files": {
+    "Dockerfile": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
   "signature": null
 }

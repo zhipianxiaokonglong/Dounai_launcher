@@ -21,6 +21,13 @@
     "health": { "url": "http://127.0.0.1:8103/api/health", "timeout_ms": 3000 }
   },
   "ports": [8103],
+  "container": {
+    "dockerfile": "Dockerfile",
+    "base_image": "python:3.12-slim",
+    "internal_port": 8000,
+    "volume_paths": ["/app/data"],
+    "env": { "EMOTION_TTS_ROOT": "/app" }
+  },
   "permissions": {
     "network": [],
     "filesystem": ["{data_dir}/moodvoice"],
@@ -31,6 +38,8 @@
     "title": "语音厂商（TTS）",
     "web_ui": { "path": "/", "label": "语音层控制台", "requires_running": true, "embed": true }
   },
-  "files": {},
+  "files": {
+    "Dockerfile": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
   "signature": null
 }
