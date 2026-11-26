@@ -7,6 +7,7 @@
 pub mod admin_embed;
 pub mod commands_v2;
 pub mod diag_log;
+pub mod docker;
 pub mod download;
 pub mod env_probe;
 pub mod http_client;
