@@ -252,7 +252,9 @@ impl PackageManifest {
         }
         if let Some(token_key) = &c.probe_token_env {
             if !valid_env_key(token_key) {
-                return Err(M2Error::Invalid(format!("非法的 probe_token_env 键名：{token_key}")));
+                return Err(M2Error::Invalid(format!(
+                    "非法的 probe_token_env 键名：{token_key}"
+                )));
             }
         }
         // Dockerfile 必须在 files 清单里受签，否则 K1 验签覆盖不到构建输入。
@@ -408,11 +410,17 @@ mod tests {
     #[test]
     fn container_spec_parses_from_example() {
         let m = PackageManifest::parse(EXAMPLE).unwrap();
-        let c = m.container.as_ref().expect("omninexus 样例应有 container 段");
+        let c = m
+            .container
+            .as_ref()
+            .expect("omninexus 样例应有 container 段");
         assert_eq!(c.dockerfile, "Dockerfile");
         assert_eq!(c.base_image, "python:3.13-slim");
         assert_eq!(c.internal_port, 8000);
-        assert_eq!(c.env.get("OMNI_ALLOW_INSECURE_BIND").map(String::as_str), Some("1"));
+        assert_eq!(
+            c.env.get("OMNI_ALLOW_INSECURE_BIND").map(String::as_str),
+            Some("1")
+        );
         assert!(m.files.contains_key(&c.dockerfile));
     }
 
@@ -421,7 +429,10 @@ mod tests {
         let mut value: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
         value["files"] = serde_json::json!({});
         let err = PackageManifest::parse(&value.to_string()).unwrap_err();
-        assert!(format!("{err:?}").contains("不在 files 清单"), "实际：{err:?}");
+        assert!(
+            format!("{err:?}").contains("不在 files 清单"),
+            "实际：{err:?}"
+        );
     }
 
     #[test]

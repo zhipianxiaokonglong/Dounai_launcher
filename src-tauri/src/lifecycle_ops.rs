@@ -218,10 +218,12 @@ fn build_container_launch(
 ) -> Result<ContainerLaunch, String> {
     use launcher_core::m2::manifest::ContainerSpec;
 
-    let spec: &ContainerSpec = manifest
-        .container
-        .as_ref()
-        .ok_or_else(|| format!("实例 {} 标了 docker 引擎，但 manifest 没有 container 声明", instance.instance_id))?;
+    let spec: &ContainerSpec = manifest.container.as_ref().ok_or_else(|| {
+        format!(
+            "实例 {} 标了 docker 引擎，但 manifest 没有 container 声明",
+            instance.instance_id
+        )
+    })?;
 
     let engine = DockerEngine::detect().map_err(|e| e.to_string())?;
     engine

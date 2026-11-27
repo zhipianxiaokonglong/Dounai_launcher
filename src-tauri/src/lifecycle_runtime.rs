@@ -442,76 +442,74 @@ impl Supervisor {
         }
 
         // 两条路径共用后面的状态机、watcher 与 probe；差异只在 spawn 与存活判定。
-        let (pid, alive, container): (u32, AliveSlot, Option<ContainerLaunch>) =
-            match &request.container {
-                Some(c) => {
-                    let mut args = crate::docker::run_args(
-                        &c.container,
-                        &c.image,
-                        c.host_port,
-                        c.internal_port,
-                        &c.volumes,
-                        &c.env,
-                    );
-                    let run = c
-                        .engine
-                        .run(&args)
-                        .map_err(|e| e.to_string());
-                    // run_args 的实参要借用 args，这里补一次类型标注避免推断歧义。
-                    let _ = &mut args;
-                    match run {
-                        Ok(container_id) => {
-                            if let Some(log) = &log {
-                                diag_log::write(
-                                    log,
-                                    "lifecycle",
-                                    &format!("container started id={container_id}"),
-                                );
-                            }
-                            // 容器没有宿主 pid；attach_process 用 0 占位，快照随后清空。
-                            (
-                                0,
-                                AliveSlot::Container(c.engine.clone(), c.container.clone()),
-                                Some(c.clone()),
-                            )
+        let (pid, alive, container): (u32, AliveSlot, Option<ContainerLaunch>) = match &request
+            .container
+        {
+            Some(c) => {
+                let mut args = crate::docker::run_args(
+                    &c.container,
+                    &c.image,
+                    c.host_port,
+                    c.internal_port,
+                    &c.volumes,
+                    &c.env,
+                );
+                let run = c.engine.run(&args).map_err(|e| e.to_string());
+                // run_args 的实参要借用 args，这里补一次类型标注避免推断歧义。
+                let _ = &mut args;
+                match run {
+                    Ok(container_id) => {
+                        if let Some(log) = &log {
+                            diag_log::write(
+                                log,
+                                "lifecycle",
+                                &format!("container started id={container_id}"),
+                            );
                         }
-                        Err(error) => {
-                            if let Some(log) = &log {
-                                diag_log::write(log, "lifecycle", &format!("run failed: {error}"));
-                            }
-                            let mut state = lock(&self.lifecycle);
-                            let _ = state.mark_failed(&id, ticket, &error);
-                            emit_snapshot(&self.app, &id, state.get(&id));
-                            return Err(error);
+                        // 容器没有宿主 pid；attach_process 用 0 占位，快照随后清空。
+                        (
+                            0,
+                            AliveSlot::Container(c.engine.clone(), c.container.clone()),
+                            Some(c.clone()),
+                        )
+                    }
+                    Err(error) => {
+                        if let Some(log) = &log {
+                            diag_log::write(log, "lifecycle", &format!("run failed: {error}"));
                         }
+                        let mut state = lock(&self.lifecycle);
+                        let _ = state.mark_failed(&id, ticket, &error);
+                        emit_snapshot(&self.app, &id, state.get(&id));
+                        return Err(error);
                     }
                 }
-                None => {
-                    let mut process = match WinProcess::spawn(&request.spec) {
-                        Ok(process) => process,
-                        Err(error) => {
-                            if let Some(log) = &log {
-                                diag_log::write(log, "lifecycle", &format!("spawn failed: {error}"));
-                            }
-                            let mut state = lock(&self.lifecycle);
-                            let _ = state.mark_failed(&id, ticket, &error.to_string());
-                            emit_snapshot(&self.app, &id, state.get(&id));
-                            return Err(error.to_string());
+            }
+            None => {
+                let mut process = match WinProcess::spawn(&request.spec) {
+                    Ok(process) => process,
+                    Err(error) => {
+                        if let Some(log) = &log {
+                            diag_log::write(log, "lifecycle", &format!("spawn failed: {error}"));
                         }
-                    };
-                    let pid = process.pid;
-                    if let Some(log) = &log {
-                        diag_log::write(log, "lifecycle", &format!("spawned pid={pid}"));
-                        if let Some((stdout, stderr)) = process.take_output() {
-                            spawn_pump(log.clone(), "stdout", stdout);
-                            spawn_pump(log.clone(), "stderr", stderr);
-                        }
+                        let mut state = lock(&self.lifecycle);
+                        let _ = state.mark_failed(&id, ticket, &error.to_string());
+                        emit_snapshot(&self.app, &id, state.get(&id));
+                        return Err(error.to_string());
                     }
-                    let slot = process.watcher_slot();
-                    lock(&self.processes).insert(id.clone(), process);
-                    (pid, AliveSlot::Native(slot), None)
+                };
+                let pid = process.pid;
+                if let Some(log) = &log {
+                    diag_log::write(log, "lifecycle", &format!("spawned pid={pid}"));
+                    if let Some((stdout, stderr)) = process.take_output() {
+                        spawn_pump(log.clone(), "stdout", stdout);
+                        spawn_pump(log.clone(), "stderr", stderr);
+                    }
                 }
-            };
+                let slot = process.watcher_slot();
+                lock(&self.processes).insert(id.clone(), process);
+                (pid, AliveSlot::Native(slot), None)
+            }
+        };
 
         {
             let mut state = lock(&self.lifecycle);
@@ -585,9 +583,9 @@ impl Supervisor {
             match processes.get(id) {
                 // 已退出的句柄不必再 taskkill：那只会拿到「找不到进程」，
                 // 把一个早就结束的实例报成停止失败。
-                Some(process) if process.is_alive() => {
-                    process.stop_graceful(GRACEFUL_TIMEOUT).map_err(|e| e.to_string())
-                }
+                Some(process) if process.is_alive() => process
+                    .stop_graceful(GRACEFUL_TIMEOUT)
+                    .map_err(|e| e.to_string()),
                 _ => Ok(()),
             }
         };
@@ -668,13 +666,7 @@ impl Supervisor {
         ids.iter().filter_map(|id| self.stop(id).ok()).collect()
     }
 
-    fn spawn_watcher(
-        &self,
-        id: &str,
-        ticket: u64,
-        slot: AliveSlot,
-        log: Option<SharedLog>,
-    ) {
+    fn spawn_watcher(&self, id: &str, ticket: u64, slot: AliveSlot, log: Option<SharedLog>) {
         let state = self.lifecycle.clone();
         let app = self.app.clone();
         let id = id.to_string();
@@ -883,14 +875,12 @@ fn probe_contract(
     loop {
         // 这里要读 JSON，正文由 `json()` 读完，不再手工 drain。
         // input 的契约端点在无 token 时返回 401，容器模式由启动器注入 token。
-        let request = client
-            .get(url)
-            .header(reqwest::header::CONNECTION, "close");
+        let request = client.get(url).header(reqwest::header::CONNECTION, "close");
         let request = match token {
             Some(token) => request.bearer_auth(token),
             None => request,
         };
-        if let Some(response) = request.send().ok() {
+        if let Ok(response) = request.send() {
             if response.status().is_success() {
                 if let Ok(document) = response.json::<Value>() {
                     return match evaluate(role, &document) {

@@ -17,7 +17,6 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-
 /// 启动器打的镜像都在这个命名空间下，清理只认这个前缀。
 pub const IMAGE_PREFIX: &str = "dounai/";
 
@@ -56,13 +55,11 @@ impl DockerEngine {
             r"C:\Program Files\Docker\Docker\resources\bin\docker.exe",
             r"C:\Program Files (x86)\Docker\Docker\resources\bin\docker.exe",
         ];
-        let from_path = std::env::var_os("PATH")
-            .map(|paths| {
-                std::env::split_paths(&paths)
-                    .map(|dir| dir.join("docker.exe"))
-                    .find(|p| p.is_file())
-            })
-            .flatten();
+        let from_path = std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join("docker.exe"))
+                .find(|p| p.is_file())
+        });
         let exe = candidates
             .iter()
             .map(PathBuf::from)
@@ -196,14 +193,9 @@ impl DockerEngine {
 
     /// 容器是否还在运行。退出检测靠轮询这个，不用子进程的 try_wait。
     pub fn is_running(&self, container: &str) -> bool {
-        self.run_args(&[
-            "inspect",
-            "--format",
-            "{{.State.Running}}",
-            container,
-        ])
-        .map(|o| o.status.success() && Self::output_text(&o) == "true")
-        .unwrap_or(false)
+        self.run_args(&["inspect", "--format", "{{.State.Running}}", container])
+            .map(|o| o.status.success() && Self::output_text(&o) == "true")
+            .unwrap_or(false)
     }
 
     /// 容器的退出码。还在运行时返回 None。
@@ -253,7 +245,13 @@ impl DockerEngine {
     /// 读取镜像的仓库 digest。声明了 base_digest 时用它核对供应链边界。
     pub fn image_digest(&self, image: &str) -> Result<Option<String>, String> {
         let output = self
-            .run_args(&["image", "inspect", "--format", "{{index .RepoDigests 0}}", image])
+            .run_args(&[
+                "image",
+                "inspect",
+                "--format",
+                "{{index .RepoDigests 0}}",
+                image,
+            ])
             .map_err(|e| e.to_string())?;
         if !output.status.success() {
             return Ok(None);
@@ -290,7 +288,9 @@ impl DockerEngine {
     /// 删除指定镜像。被引用的镜像 Docker 自己会拒绝，不在这里猜引用关系。
     pub fn remove_image(&self, image: &str) -> Result<(), DockerError> {
         if !image.starts_with(IMAGE_PREFIX) {
-            return Err(DockerError::Failed(format!("镜像不在启动器命名空间：{image}")));
+            return Err(DockerError::Failed(format!(
+                "镜像不在启动器命名空间：{image}"
+            )));
         }
         let output = self.run_args(&["rmi", image])?;
         if !output.status.success() && !Self::output_text(&output).contains("No such image") {
@@ -407,7 +407,9 @@ mod tests {
         assert!(a.starts_with("dounai-dounai-input-nightly-"));
         assert_ne!(a, b);
         assert_eq!(a, sanitize_name("dounai/dounai-input@nightly"));
-        assert!(a.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+        assert!(a
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
     }
 
     #[test]

@@ -986,7 +986,11 @@ fn manifest_brief(state: &AppStateV2, instance: &Instance) -> ManifestBrief {
                 .unwrap_or(default_requires_running),
         })
     });
-    ManifestBrief { name, admin_ui, container_supported }
+    ManifestBrief {
+        name,
+        admin_ui,
+        container_supported,
+    }
 }
 
 /// 组合逻辑单独成函数：命令层只取数据，排序、端口回填与 active 判定都在这里，
@@ -1063,7 +1067,7 @@ pub fn set_instance_engine(
             return Err(format!("{:?} 角色不支持容器引擎", instance.role));
         }
         let raw = read_instance_manifest(&state, &instance)?;
-        if !raw.get("container").is_some() {
+        if raw.get("container").is_none() {
             return Err("这个模块的 manifest 没有 container 声明，不能切到容器引擎".into());
         }
         let docker = crate::docker::DockerEngine::detect().map_err(|e| e.to_string())?;
@@ -2077,7 +2081,12 @@ fn prepare_container_image(
     let module_dir = state.module_dir(instance);
     report(EnvPhase::Sync, &format!("构建镜像 {tag}"));
     engine
-        .build(&module_dir, &container.dockerfile, &tag, &container.base_image)
+        .build(
+            &module_dir,
+            &container.dockerfile,
+            &tag,
+            &container.base_image,
+        )
         .map_err(|e| format!("镜像构建失败：{e}"))?;
 
     report(EnvPhase::Done, &format!("镜像就绪（base：{base}）"));
@@ -4882,6 +4891,7 @@ mod tests {
         let env_facts = EnvFacts {
             prepared,
             pinned: std::collections::BTreeMap::new(),
+            docker_available: true,
         };
         let views = compose_instance_views(
             vec![active_instance, standby],
@@ -4939,6 +4949,7 @@ mod tests {
             &EnvFacts {
                 prepared: [id.clone()].into_iter().collect(),
                 pinned: std::collections::BTreeMap::new(),
+                docker_available: true,
             },
             &std::collections::BTreeMap::new(),
         );
