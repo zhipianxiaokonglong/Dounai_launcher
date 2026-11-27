@@ -102,6 +102,7 @@ fn entry_for(sha256: &str, size: u64, publisher_fp: &str) -> CatalogEntry {
         module_id: "dounai/demo".into(),
         variant: "stable".into(),
         version: "1.0.0".into(),
+        package_seq: 1,
         role: Role::Llm,
         name: "demo".into(),
         publisher_fp: publisher_fp.into(),
@@ -501,13 +502,13 @@ fn version_monotonicity_is_scoped_to_the_same_variant() {
     state
         .last_seen_version
         .insert(format!("{fp1}/dounai/demo/stable"), "2.0.0".into());
-    assert!(check_update_allowed(&doc, &state, &entry, "1.0.0").is_err());
+    assert!(check_update_allowed(&doc, &state, &entry, "1.0.0", Some(1)).is_err());
     // 另一个 variant 不受影响。
     state.last_seen_version.clear();
     state
         .last_seen_version
         .insert(format!("{fp1}/dounai/demo/agent"), "9.0.0".into());
-    assert!(check_update_allowed(&doc, &state, &entry, "1.0.0").is_ok());
+    assert!(check_update_allowed(&doc, &state, &entry, "1.0.0", Some(1)).is_ok());
 }
 
 #[test]
@@ -625,6 +626,7 @@ fn incompatible_contract_does_not_activate_and_cleanup_respects_boundaries() {
                 module_id: "dounai/demo".into(),
                 variant: "stable".into(),
                 version: version.into(),
+                package_seq: 1,
                 role: Role::Llm,
                 category: Category::Optional,
                 publisher_fp: Some(format!("sha256:{}", "a".repeat(64))),

@@ -2,7 +2,7 @@
 //!
 //! 不得回退到未验签的旧缓存：任一来源验签失败、序号倒退或过期，都按
 //! `CatalogInvalid` 处理。序号与过期水位按源（官方主/镜像共享一组）独立
-//! 记在 sources.json；installed.json 的 catalog_state 只留 last_seen_version。
+//! 记在 sources.json；installed.json 的 catalog_state 只留 last_seen_version 与包序列水位。
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -18,6 +18,11 @@ use crate::manifest::Role;
 
 fn default_true() -> bool {
     true
+}
+
+/// 老 catalog 条目没有包序列，按第一版修订读。
+fn default_package_seq() -> u64 {
+    1
 }
 
 fn empty_value() -> serde_json::Value {
@@ -64,6 +69,8 @@ pub struct CatalogEntry {
     pub module_id: String,
     pub variant: String,
     pub version: String,
+    #[serde(default = "default_package_seq")]
+    pub package_seq: u64,
     pub role: Role,
     pub name: String,
     pub publisher_fp: String,
@@ -177,6 +184,9 @@ impl CatalogDocument {
             if semver_cmp(&entry.version, "0.0.0").is_err() {
                 return Err(bad(format!("{} 的版本非法", entry.module_id)));
             }
+            if entry.package_seq < 1 {
+                return Err(bad(format!("{} 的包序列非法", entry.module_id)));
+            }
             if !is_hash(&entry.sha256) || !is_fingerprint(&entry.publisher_fp) {
                 return Err(bad(format!("{} 的哈希或指纹格式非法", entry.module_id)));
             }
@@ -236,7 +246,7 @@ impl CatalogDocument {
     }
 }
 
-/// installed.json 的 catalog_state。M8 起只承载版本单调水位；
+/// installed.json 的 catalog_state。M8 起只承载版本与包序列单调水位；
 /// `sequence` / `expires` 保留字段只为读旧文件，写入时一律置空、不参与判定。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogState {
@@ -245,6 +255,15 @@ pub struct CatalogState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<String>,
     pub last_seen_version: BTreeMap<String, String>,
+    #[serde(default)]
+    pub last_seen_package: BTreeMap<String, PackageWatermark>,
+}
+
+/// 同一模块版本内已见过的最大包序列及其哈希。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageWatermark {
+    pub seq: u64,
+    pub sha256: String,
 }
 
 /// 每源（或官方双副本共享的一组）独立的新鲜度水位，落在 sources.json。
@@ -254,13 +273,24 @@ pub struct SourceWatermark {
     pub expires: Option<String>,
 }
 
-/// 会话缓存的主键：跨源同名、同 variant、多个版本都能精确定位，不做隐式优选。
-pub fn entry_key(source_id: &str, module_id: &str, variant: &str, version: &str) -> String {
-    format!("{source_id}::{module_id}@{variant}@{version}")
+/// 会话缓存的主键：跨源同名、同变体、同版本的多个包修订都能精确定位。
+pub fn entry_key(
+    source_id: &str,
+    module_id: &str,
+    variant: &str,
+    version: &str,
+    package_seq: u64,
+) -> String {
+    format!("{source_id}::{module_id}@{variant}@{version}#p{package_seq}")
 }
 
 pub fn version_key(publisher_fp: &str, module_id: &str, variant: &str) -> String {
     format!("{publisher_fp}/{module_id}/{variant}")
+}
+
+/// 包序列的比较范围：模块版本变化后另起一行，不与旧版本的序列比较。
+pub fn package_key(publisher_fp: &str, module_id: &str, variant: &str, version: &str) -> String {
+    format!("{publisher_fp}/{module_id}/{variant}/{version}")
 }
 
 impl CatalogState {
@@ -278,17 +308,48 @@ impl CatalogState {
             if replace {
                 self.last_seen_version.insert(key, entry.version.clone());
             }
+            let pkg_key = package_key(
+                &entry.publisher_fp,
+                &entry.module_id,
+                &entry.variant,
+                &entry.version,
+            );
+            match self.last_seen_package.get(&pkg_key) {
+                Some(seen) if entry.package_seq < seen.seq => {
+                    return Err(M2Error::Invalid(format!(
+                        "{} 的包序列倒退：已有 {}，收到 {}",
+                        entry.module_id, seen.seq, entry.package_seq
+                    )));
+                }
+                Some(seen) if entry.package_seq == seen.seq && seen.sha256 != entry.sha256 => {
+                    return Err(M2Error::Invalid(format!(
+                        "{} 的包身份碰撞：序列 {} 的哈希已变",
+                        entry.module_id, entry.package_seq
+                    )));
+                }
+                Some(seen) if entry.package_seq == seen.seq => {}
+                _ => {
+                    self.last_seen_package.insert(
+                        pkg_key,
+                        PackageWatermark {
+                            seq: entry.package_seq,
+                            sha256: entry.sha256.clone(),
+                        },
+                    );
+                }
+            }
         }
         Ok(())
     }
 }
 
-/// 版本单调只在同 publisher_fp/module_id/variant 内比较；跨 variant 不比较。
+/// 版本单调只在同 publisher_fp/module_id/variant 内比较；包序列只在同模块版本内比较。
 pub fn check_update_allowed(
     doc: &CatalogDocument,
     state: &CatalogState,
     entry: &CatalogEntry,
     local_version: &str,
+    local_package_seq: Option<u64>,
 ) -> Result<(), SourceError> {
     let bad = |reason: String| SourceError::CatalogInvalid { reason };
     let key = version_key(&entry.publisher_fp, &entry.module_id, &entry.variant);
@@ -297,6 +358,37 @@ pub fn check_update_allowed(
             return Err(bad(format!(
                 "版本回退：已见 {seen}，收到 {}",
                 entry.version
+            )));
+        }
+    }
+    let pkg_key = package_key(
+        &entry.publisher_fp,
+        &entry.module_id,
+        &entry.variant,
+        &entry.version,
+    );
+    if let Some(seen) = state.last_seen_package.get(&pkg_key) {
+        if entry.package_seq < seen.seq {
+            return Err(bad(format!(
+                "包序列回退：已见 {}，收到 {}",
+                seen.seq, entry.package_seq
+            )));
+        }
+        if entry.package_seq == seen.seq && seen.sha256 != entry.sha256 {
+            return Err(bad(format!(
+                "包身份碰撞：序列 {} 的哈希已变",
+                entry.package_seq
+            )));
+        }
+    }
+    if let Some(local_seq) = local_package_seq {
+        if semver_cmp(&entry.version, local_version).map_err(|e| bad(e.to_string()))?
+            == Ordering::Equal
+            && entry.package_seq < local_seq
+        {
+            return Err(bad(format!(
+                "本地包序列回退：已装 {local_seq}，收到 {}",
+                entry.package_seq
             )));
         }
     }
@@ -393,6 +485,7 @@ mod tests {
             module_id: "m".into(),
             variant: "v".into(),
             version: "1.1.0".into(),
+            package_seq: 1,
             role: Role::Llm,
             name: "m".into(),
             publisher_fp: "fp".into(),
@@ -416,12 +509,14 @@ mod tests {
     }
 
     #[test]
-    fn entry_key_scopes_source_variant_and_version() {
-        let a = entry_key("official-sf", "dounai/omninexus", "stable", "1.0.0");
-        let b = entry_key("community-demo", "dounai/omninexus", "stable", "1.0.0");
-        let c = entry_key("official-sf", "dounai/omninexus", "stable", "1.1.0");
+    fn entry_key_scopes_source_variant_version_and_package_seq() {
+        let a = entry_key("official-sf", "dounai/omninexus", "stable", "1.0.0", 1);
+        let b = entry_key("community-demo", "dounai/omninexus", "stable", "1.0.0", 1);
+        let c = entry_key("official-sf", "dounai/omninexus", "stable", "1.1.0", 1);
+        let d = entry_key("official-sf", "dounai/omninexus", "stable", "1.0.0", 2);
         assert_ne!(a, b);
         assert_ne!(a, c);
+        assert_ne!(a, d);
     }
 
     #[test]
@@ -436,11 +531,76 @@ mod tests {
         doc.modules.push(sample_entry());
         state.observe(&doc).unwrap();
         assert_eq!(state.last_seen_version["fp/m/v"], "1.2.0");
+        assert_eq!(state.last_seen_package["fp/m/v/1.1.0"].seq, 1);
         assert_eq!(state.sequence, None);
         assert_eq!(state.expires, None);
         doc.modules[0].version = "1.3.0".into();
         state.observe(&doc).unwrap();
         assert_eq!(state.last_seen_version["fp/m/v"], "1.3.0");
+    }
+
+    #[test]
+    fn package_seq_is_scoped_to_the_same_version() {
+        let mut doc = sample_doc();
+        let entry = sample_entry();
+        doc.modules.push(entry);
+        let mut state = CatalogState::default();
+        state.observe(&doc).unwrap();
+        assert_eq!(state.last_seen_package["fp/m/v/1.1.0"].seq, 1);
+
+        doc.modules[0].package_seq = 2;
+        state.observe(&doc).unwrap();
+        assert_eq!(state.last_seen_package["fp/m/v/1.1.0"].seq, 2);
+
+        doc.modules[0].version = "1.2.0".into();
+        doc.modules[0].package_seq = 1;
+        state.observe(&doc).unwrap();
+        assert_eq!(state.last_seen_package["fp/m/v/1.2.0"].seq, 1);
+    }
+
+    #[test]
+    fn observe_rejects_package_identity_collision() {
+        let mut doc = sample_doc();
+        doc.modules.push(sample_entry());
+        let mut state = CatalogState::default();
+        state.observe(&doc).unwrap();
+        doc.modules[0].sha256 = format!("sha256:{}", "b".repeat(64));
+        assert!(state.observe(&doc).is_err());
+    }
+
+    #[test]
+    fn check_update_rejects_package_rollback_and_collision() {
+        let mut doc = sample_doc();
+        doc.modules.push(sample_entry());
+        let mut state = CatalogState::default();
+        state.observe(&doc).unwrap();
+        doc.modules[0].package_seq = 2;
+        state.observe(&doc).unwrap();
+
+        doc.modules[0].package_seq = 1;
+        let err =
+            check_update_allowed(&doc, &state, &doc.modules[0], "1.1.0", Some(1)).unwrap_err();
+        assert!(err.reason().contains("包序列回退"), "实际：{err:?}");
+
+        doc.modules[0].package_seq = 2;
+        doc.modules[0].sha256 = format!("sha256:{}", "b".repeat(64));
+        let err =
+            check_update_allowed(&doc, &state, &doc.modules[0], "1.1.0", Some(2)).unwrap_err();
+        assert!(err.reason().contains("包身份碰撞"), "实际：{err:?}");
+
+        doc.modules[0].package_seq = 3;
+        assert!(check_update_allowed(&doc, &state, &doc.modules[0], "1.1.0", Some(2)).is_ok());
+    }
+
+    #[test]
+    fn check_update_rejects_local_package_rollback() {
+        let mut doc = sample_doc();
+        doc.modules.push(sample_entry());
+        doc.modules[0].package_seq = 2;
+        let state = CatalogState::default();
+        let err =
+            check_update_allowed(&doc, &state, &doc.modules[0], "1.1.0", Some(3)).unwrap_err();
+        assert!(err.reason().contains("本地包序列回退"), "实际：{err:?}");
     }
 
     /// 验签公钥来自本地源表，catalog 自述的指纹不符必须硬拒，

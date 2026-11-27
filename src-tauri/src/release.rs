@@ -286,6 +286,14 @@ pub fn check_manifest_basics(m: &Value) -> Result<(), ReleaseError> {
     if !is_semver_three(version) {
         return Err(general(format!("version 必须是 SemVer 三段：{version}")));
     }
+    if let Some(seq) = m.get("package_seq") {
+        let seq = seq
+            .as_u64()
+            .ok_or_else(|| general("package_seq 必须是不小于 1 的整数"))?;
+        if seq < 1 {
+            return Err(general("package_seq 必须是不小于 1 的整数"));
+        }
+    }
     Ok(())
 }
 

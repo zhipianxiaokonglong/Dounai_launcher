@@ -31,6 +31,9 @@ pub struct Instance {
     pub module_id: String,
     pub variant: String,
     pub version: String,
+    /// 已安装包的修订号。老实例读档按 1 处理，不迁移。
+    #[serde(default = "crate::m2::manifest::default_package_seq")]
+    pub package_seq: u64,
     pub role: Role,
     pub category: Category,
     pub publisher_fp: Option<String>,
@@ -143,6 +146,9 @@ impl InstalledState {
             }
             crate::paths::validate_instance_id(id)
                 .map_err(|e| M2Error::Invalid(format!("instance_id 非法：{e}")))?;
+            if instance.package_seq < 1 {
+                return Err(M2Error::Invalid(format!("实例包序列非法：{id}")));
+            }
             if instance.verdict == Verdict::D {
                 return Err(M2Error::Invalid(format!("D 类实例不应写入实例表：{id}")));
             }
@@ -301,6 +307,7 @@ mod tests {
             module_id: "dounai/demo".into(),
             variant: "stable".into(),
             version: "1.0.0".into(),
+            package_seq: 1,
             role,
             category: Category::Optional,
             publisher_fp: None,

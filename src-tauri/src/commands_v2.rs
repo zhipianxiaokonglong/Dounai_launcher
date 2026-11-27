@@ -221,6 +221,7 @@ pub struct CatalogEntryView {
     pub variant: String,
     pub name: String,
     pub version: String,
+    pub package_seq: u64,
     pub role: Role,
     /// 目录声明的整包哈希（`sha256:` 前缀），界面原样展示。
     pub sha256: String,
@@ -233,7 +234,7 @@ pub struct CatalogEntryView {
     pub min_version: Option<String>,
     pub expires: String,
     pub revoked: bool,
-    /// available / installed / upgrade / downgrade / incompatible。
+    /// available / installed / upgrade / package_upgrade / downgrade / incompatible。
     pub installed_state: String,
     pub auto_update: bool,
     pub source_revoked: bool,
@@ -1474,6 +1475,14 @@ fn commit_install(
             ));
         }
     }
+    if let Some(entry) = catalog.as_ref().and_then(|c| c.entry.as_ref()) {
+        if entry.package_seq != verified.manifest.package_seq {
+            return Err(format!(
+                "包序列不一致：目录 {}，包内 {}",
+                entry.package_seq, verified.manifest.package_seq
+            ));
+        }
+    }
 
     // 验签分类只看包内 manifest，绝不采信请求里传的 manifest 对象。
     // catalog entry 与历史指纹先取成 owned，再进只读闭包，避免悬垂引用。
@@ -1516,16 +1525,18 @@ fn commit_install(
         ));
     }
 
-    // 社区源的实例 id 带来源后缀，跨源同名才真的并存；官方源沿用 M1 的
-    // `module_id@variant`，老实例与 active 槽都不变。
+    // 实例键加入模块版本：不同版本并存，新版本装好后退居备用，用户显式切换。
+    // 包序列不进实例键：同一版本的重打包替换该实例内的包，避免修订号塞满实例表。
+    // 社区源再带 source_id，跨源同名才真的并存。
+    let version_token = format!("v{}", verified.manifest.version);
     let instance_id = match source {
         Some(src) if src.source_kind == SourceClass::Community => format!(
-            "{}@{}@{}",
-            verified.manifest.module_id, verified.manifest.variant, src.source_id
+            "{}@{}@{}@{}",
+            verified.manifest.module_id, verified.manifest.variant, version_token, src.source_id
         ),
         _ => format!(
-            "{}@{}",
-            verified.manifest.module_id, verified.manifest.variant
+            "{}@{}@{}",
+            verified.manifest.module_id, verified.manifest.variant, version_token
         ),
     };
     launcher_core::paths::validate_instance_id(&instance_id)
@@ -1542,6 +1553,7 @@ fn commit_install(
         module_id: verified.manifest.module_id.clone(),
         variant: verified.manifest.variant.clone(),
         version: verified.manifest.version.clone(),
+        package_seq: verified.manifest.package_seq,
         role: verified.manifest.role,
         category: verified.manifest.category,
         publisher_fp: classification.publisher_fp.clone(),
@@ -1645,6 +1657,7 @@ pub struct LocalPackagePreview {
     pub module_id: String,
     pub name: String,
     pub version: String,
+    pub package_seq: u64,
     pub variant: String,
     pub role: Role,
     pub category: Category,
@@ -1761,8 +1774,8 @@ pub async fn inspect_local_package(
         .map_err(|e| format!("读取包失败：{e}"))??;
     let (verified, trust) = inspect_bytes(&state, &bytes)?;
     let instance_id = format!(
-        "{}@{}",
-        verified.manifest.module_id, verified.manifest.variant
+        "{}@{}@v{}",
+        verified.manifest.module_id, verified.manifest.variant, verified.manifest.version
     );
     Ok(LocalPackagePreview {
         path: resolved.to_string_lossy().into_owned(),
@@ -1775,6 +1788,7 @@ pub async fn inspect_local_package(
             .unwrap_or(&verified.manifest.module_id)
             .to_string(),
         version: verified.manifest.version.clone(),
+        package_seq: verified.manifest.package_seq,
         variant: verified.manifest.variant.clone(),
         role: verified.manifest.role,
         category: verified.manifest.category,
@@ -2145,11 +2159,12 @@ fn collect_entries(
     }
 }
 
-/// 版本与兼容性判定。`installed_version` 为 None 表示首次安装，
+/// 版本、包序列与兼容性判定。`installed_version` 为 None 表示首次安装，
 /// 不检查只针对更新链路的 `min_version`，但仍查版本回退与撤销列表。
 fn entry_installability(
     cached: &CachedEntry,
     installed_version: Option<&str>,
+    installed_package_seq: Option<u64>,
     catalog_state: &launcher_core::m2::catalog::CatalogState,
 ) -> Result<String, String> {
     let entry = &cached.entry;
@@ -2168,11 +2183,15 @@ fn entry_installability(
         }
     }
     if let Some(local) = installed_version {
-        check_update_allowed(&cached.doc, catalog_state, entry, local)
+        let local_seq = installed_package_seq.unwrap_or(1);
+        check_update_allowed(&cached.doc, catalog_state, entry, local, Some(local_seq))
             .map_err(|e| e.reason().to_string())?;
         return Ok(
             match semver_cmp(&entry.version, local).map_err(|e| e.to_string())? {
                 std::cmp::Ordering::Greater => "upgrade".into(),
+                std::cmp::Ordering::Equal if entry.package_seq > local_seq => {
+                    "package_upgrade".into()
+                }
                 std::cmp::Ordering::Equal => "installed".into(),
                 std::cmp::Ordering::Less => "downgrade".into(),
             },
@@ -2448,15 +2467,30 @@ fn catalog_entries(
         .values()
         .map(|cached| {
             let entry = &cached.entry;
-            let same_source = installed.instances.values().find(|i| {
-                i.module_id == entry.module_id
-                    && i.variant == entry.variant
-                    && (i.source_id.as_deref() == Some(cached.source_id.as_str())
-                        || (cached.source_kind == SourceClass::Official && i.source_id.is_none()))
-            });
+            let candidates: Vec<&Instance> = installed
+                .instances
+                .values()
+                .filter(|i| {
+                    i.module_id == entry.module_id
+                        && i.variant == entry.variant
+                        && (i.source_id.as_deref() == Some(cached.source_id.as_str())
+                            || (cached.source_kind == SourceClass::Official
+                                && i.source_id.is_none()))
+                })
+                .collect();
+            let same_source = candidates
+                .iter()
+                .find(|i| i.version == entry.version)
+                .or_else(|| {
+                    candidates.iter().max_by(|a, b| {
+                        semver_cmp(&a.version, &b.version).unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                })
+                .copied();
             let (installed_state, note) = match entry_installability(
                 cached,
                 same_source.map(|i| i.version.as_str()),
+                same_source.map(|i| i.package_seq),
                 &installed.catalog_state,
             ) {
                 Ok(kind) => (kind, None),
@@ -2487,6 +2521,7 @@ fn catalog_entries(
                 variant: entry.variant.clone(),
                 name: entry.name.clone(),
                 version: entry.version.clone(),
+                package_seq: entry.package_seq,
                 role: entry.role,
                 sha256: entry.sha256.clone(),
                 size: entry.size,
@@ -3069,6 +3104,7 @@ fn add_local_dir(
         module_id: manifest.module_id.clone(),
         variant: "local".into(),
         version: manifest.version.clone(),
+        package_seq: manifest.package_seq,
         role: manifest.role,
         category: Category::Optional,
         publisher_fp: None,
@@ -3593,13 +3629,15 @@ pub async fn admin_host_visible(
         .map_err(|e| e.to_string())
 }
 
-/// 下载目录中缓存包的文件名。带 source_id 前缀，跨源同名不会互相覆盖。
+/// 下载目录中缓存包的文件名。带来源、版本与包序列，跨源、跨版本与同版本多修订都不互相覆盖。
 fn download_file_name(cached: &CachedEntry) -> String {
     format!(
-        "{}@{}_{}.zip",
+        "{}@{}_{}_v{}_p{}.zip",
         cached.source_id,
         cached.entry.module_id.replace('/', "_"),
-        cached.entry.variant
+        cached.entry.variant,
+        cached.entry.version,
+        cached.entry.package_seq
     )
 }
 
@@ -3629,14 +3667,28 @@ fn install_from_catalog_impl(
     }
 
     let installed = state.with_installed(|s| s.clone());
-    let same_source = installed.instances.values().find(|i| {
-        i.module_id == cached.entry.module_id
-            && i.variant == cached.entry.variant
-            && i.source_id.as_deref() == Some(cached.source_id.as_str())
-    });
+    let candidates: Vec<&Instance> = installed
+        .instances
+        .values()
+        .filter(|i| {
+            i.module_id == cached.entry.module_id
+                && i.variant == cached.entry.variant
+                && i.source_id.as_deref() == Some(cached.source_id.as_str())
+        })
+        .collect();
+    // 同版本实例优先，判包修订；没有同版本时取已装的最高版本，判版本升级。
+    let same_version = candidates
+        .iter()
+        .find(|i| i.version == cached.entry.version)
+        .copied();
+    let highest = candidates
+        .iter()
+        .max_by(|a, b| semver_cmp(&a.version, &b.version).unwrap_or(std::cmp::Ordering::Equal));
+    let compare = same_version.or_else(|| highest.copied());
     match entry_installability(
         &cached,
-        same_source.map(|i| i.version.as_str()),
+        compare.map(|i| i.version.as_str()),
+        compare.map(|i| i.package_seq),
         &installed.catalog_state,
     ) {
         Ok(kind) if kind == "downgrade" => {
@@ -5028,13 +5080,13 @@ mod tests {
         let sha = verified.sha256.clone();
         let err = commit_install(&state, &bytes, &sha, None, None, false, None).unwrap_err();
         assert!(err.contains("需要用户显式确认"), "{err}");
-        assert!(state.instance("dounai/demo-local@stable").is_none());
+        assert!(state.instance("dounai/demo-local@stable@v0.1.0").is_none());
 
         let response = commit_install(&state, &bytes, &sha, None, None, true, None).unwrap();
         assert_eq!(response.module_id, "dounai/demo-local");
         assert_eq!(response.files, 2);
         assert!(!response.replaced);
-        assert!(state.instance("dounai/demo-local@stable").is_some());
+        assert!(state.instance("dounai/demo-local@stable@v0.1.0").is_some());
 
         // 装第二次会覆盖：包目录已存在，返回 replaced。
         let again = commit_install(&state, &bytes, &sha, None, None, true, None).unwrap();

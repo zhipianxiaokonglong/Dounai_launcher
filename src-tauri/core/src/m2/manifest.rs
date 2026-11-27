@@ -92,12 +92,19 @@ fn empty_value() -> serde_json::Value {
     serde_json::Value::Null
 }
 
+/// 老包没有包序列，按第一版修订读。
+pub fn default_package_seq() -> u64 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackageManifest {
     pub schema_version: u8,
     pub module_id: String,
     pub name: String,
     pub version: String,
+    #[serde(default = "default_package_seq")]
+    pub package_seq: u64,
     pub variant: String,
     pub role: Role,
     pub category: super::Category,
@@ -143,6 +150,9 @@ impl PackageManifest {
             )));
         }
         crate::m2::semver_cmp(&self.version, "0.0.0")?;
+        if self.package_seq < 1 {
+            return Err(M2Error::Invalid("package_seq 必须不小于 1".into()));
+        }
         if !valid_variant(&self.variant) {
             return Err(M2Error::Invalid(format!("variant 非法：{}", self.variant)));
         }

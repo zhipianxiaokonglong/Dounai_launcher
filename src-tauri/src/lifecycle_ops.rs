@@ -507,6 +507,7 @@ mod tests {
             module_id: "dounai/demo".into(),
             variant: "stable".into(),
             version: "1.0.0".into(),
+            package_seq: 1,
             role,
             category: launcher_core::m2::Category::Optional,
             publisher_fp: None,

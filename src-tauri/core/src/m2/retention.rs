@@ -159,6 +159,7 @@ mod tests {
             module_id: "dounai/demo".into(),
             variant: "stable".into(),
             version: version.into(),
+            package_seq: 1,
             role: Role::Llm,
             category: Category::Optional,
             publisher_fp: Some(format!("sha256:{}", "a".repeat(64))),

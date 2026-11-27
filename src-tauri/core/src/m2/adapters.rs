@@ -248,6 +248,7 @@ mod tests {
             module_id: "dounai/demo".into(),
             variant: "stable".into(),
             version: "1.0.0".into(),
+            package_seq: 1,
             role: crate::manifest::Role::Llm,
             name: "Demo".into(),
             publisher_fp: format!("sha256:{}", "a".repeat(64)),

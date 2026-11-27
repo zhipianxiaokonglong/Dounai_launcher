@@ -56,8 +56,8 @@ pub const BUILTIN_K4_PUBKEY_B64: &str = "j+eFVaRvr2aoeMGPbwJtHu9hGSQWIFXlCkyU1bF
 pub const BUILTIN_K4_FINGERPRINT: &str =
     "sha256:c1ba74e21a86c0de0d093c8966c8b43cb59a84483b0ee28e2d720ede8acf5253";
 
-/// 会话缓存里的一条可安装条目。键含 source_id / variant / version，
-/// 跨源同名与多版本不做隐式优选，用户点哪一行就装哪一行。
+/// 会话缓存里的一条可安装条目。键含 source_id / variant / version / package_seq，
+/// 跨源同名、多版本与同版本多修订不做隐式优选，用户点哪一行就装哪一行。
 #[derive(Debug, Clone)]
 pub struct CachedEntry {
     pub key: String,
@@ -81,7 +81,13 @@ impl CachedEntry {
         entry: &CatalogEntry,
     ) -> Self {
         Self {
-            key: entry_key(&source.id, &entry.module_id, &entry.variant, &entry.version),
+            key: entry_key(
+                &source.id,
+                &entry.module_id,
+                &entry.variant,
+                &entry.version,
+                entry.package_seq,
+            ),
             source_id: source.id.clone(),
             source_name: source.name.clone(),
             source_kind: source.kind,
