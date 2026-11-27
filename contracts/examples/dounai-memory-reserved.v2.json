@@ -3,6 +3,7 @@
   "module_id": "dounai/dounai-memory-reserved",
   "name": "本地记忆扩展插件（Reserved · 默认禁用）",
   "version": "0.1.0",
+  "package_seq": 1,
   "variant": "stable",
   "role": "auxiliary",
   "category": "reserved",

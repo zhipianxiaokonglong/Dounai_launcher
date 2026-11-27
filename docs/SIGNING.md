@@ -118,7 +118,7 @@ sha256sum /tmp/c.json <catalog.json>
 | 4 | 2026-11-15 | 续期重签，四个条目与哈希均未变，窗口至 2026-11-22；同日发布启动器 `v0.4.0`（GitHub release，不进 catalog） |
 | 5 | 2026-11-22 | 到期后重签，`sequence` 4 → 5，四个条目与哈希均未变，窗口至 2026-11-29；同日发布启动器 `v0.4.1` |
 
-`sequence=3` 中三个数据面模块的 patch 号比上游仓库 `pyproject.toml` 里的版本各高一档。上游改了代码但没有改版本号，而 catalog 的版本单调只看版本串，同版本换哈希不会让已装用户看到更新，所以重新打包时由发布方升 patch。
+`sequence=3` 中三个数据面模块的 patch 号比上游仓库 `pyproject.toml` 里的版本各高一档。上游改了代码但没有改版本号，而当时 catalog 的版本单调只看版本串，同版本换哈希不会让已装用户看到更新，所以重新打包时由发布方升 patch。这条做法已由 `package_seq` 替代：模块版本继续跟上游 SemVer，重打包只升 manifest 与 catalog 条目的 `package_seq`。同一模块版本内序列单调，版本变化时序列从 1 重新起算。`scripts/release-catalog.py` 会核对包内 manifest 的 `package_seq`，同版本换包未升序列即中止。
 
 `dounai-ui` 是首个 shell 包，内容只有 `tauri build --no-bundle` 产出的单个 `dounai.exe`（前端资源已内嵌），入口写 `{module_dir}/dounai.exe`。这也暴露过一处契约缺口：旧规则要求 shell 的 `entry.command` 含 `{install_root}`，而 `{install_root}` 是只读程序根，zip 包解压在 `data_root/instances/<key>/package`，照旧规则打的包一定起不来。契约已改为 `{module_dir}`。
 

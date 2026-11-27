@@ -3,6 +3,7 @@
   "module_id": "dounai/dounai-ui",
   "name": "总装与 UI 层 · Dounai",
   "version": "0.3.1",
+  "package_seq": 1,
   "variant": "stable",
   "role": "shell",
   "category": "core",

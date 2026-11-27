@@ -3,6 +3,7 @@
   "module_id": "dounai/dounai-input",
   "name": "输入接入层 · Dounai Input",
   "version": "0.1.0",
+  "package_seq": 1,
   "variant": "stable",
   "role": "input",
   "category": "core",

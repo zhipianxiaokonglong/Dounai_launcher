@@ -37,6 +37,19 @@
           "type": "object",
           "additionalProperties": { "type": "string" },
           "description": "键为 publisher_fp/module_id/variant，值为已见过的最大 version。无 catalog 的来源不写此项。"
+        },
+        "last_seen_package": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["seq", "sha256"],
+            "properties": {
+              "seq": { "type": "integer", "minimum": 1 },
+              "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+            }
+          },
+          "description": "键为 publisher_fp/module_id/variant/version，值为已见过的最大包序列及其哈希。同序列换哈希视为身份碰撞。无 catalog 的来源不写此项。"
         }
       }
     }
@@ -72,6 +85,12 @@
         "module_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}$" },
         "variant": { "type": "string", "pattern": "^[a-z0-9-]{1,32}$" },
         "version": { "type": "string", "minLength": 1 },
+        "package_seq": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1,
+          "description": "已安装包序列。读老实例时缺省 1；同版本收到更高序列才算包修订。"
+        },
         "role": { "enum": ["input", "llm", "output", "shell", "auxiliary"] },
         "category": { "enum": ["core", "optional", "reserved"] },
         "publisher_fp": {

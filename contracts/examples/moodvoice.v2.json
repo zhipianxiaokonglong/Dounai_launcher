@@ -3,6 +3,7 @@
   "module_id": "dounai/moodvoice",
   "name": "输出表达层 · MoodVoice",
   "version": "1.0.0",
+  "package_seq": 1,
   "variant": "stable",
   "role": "output",
   "category": "optional",

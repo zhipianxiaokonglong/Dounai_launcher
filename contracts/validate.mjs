@@ -213,6 +213,11 @@ rejects('module-v2 拒绝 shell 声明 container', {
 report.push('== 负例必须被拒 ==');
 const base = samples[1].data;
 const clone = (patch) => JSON.parse(JSON.stringify({ ...base, ...patch }));
+report.push('== 包序列 ==');
+expect('五份样例声明包序列且从 1 起',
+  samples.every(({ data }) => Number.isInteger(data.package_seq) && data.package_seq >= 1));
+rejects('module-v2 拒绝 package_seq 为 0', clone({ package_seq: 0 }), moduleSchema);
+rejects('module-v2 拒绝非整数 package_seq', clone({ package_seq: 1.5 }), moduleSchema);
 const signedWith = (algo) => clone({ signature: {
   algo, pubkey: `${'A'.repeat(43)}=`, key_id: 'K1', signed_at: TIME, value: SIG
 } });
@@ -262,6 +267,12 @@ const minCatalog = (patch = {}) => ({
   ...patch
 });
 validates('catalog-v2.schema.json 接受最小合法 catalog', minCatalog(), catalogSchema);
+validates('catalog-v2 接受显式包序列', minCatalog({
+  modules: [{ ...minCatalog().modules[0], package_seq: 2 }]
+}), catalogSchema);
+rejects('catalog-v2 拒绝包序列为 0', minCatalog({
+  modules: [{ ...minCatalog().modules[0], package_seq: 0 }]
+}), catalogSchema);
 rejects('catalog 含未注册 role 被拒', minCatalog({
   modules: [{
     module_id: 'dounai/omninexus', variant: 'stable', version: '0.3.3', role: 'planner',
@@ -302,6 +313,39 @@ rejects('source-v1 拒绝未知 engine', {
     'dounai/omninexus@stable@main': {
       ...installed.instances['dounai/omninexus@stable@main'], engine: 'wsl'
     }
+  }
+}, sourceSchema);
+validates('source-v1 缺省 package_seq 等价于 1', installed, sourceSchema);
+validates('source-v1 接受显式 package_seq', {
+  ...installed,
+  instances: {
+    ...installed.instances,
+    'dounai/omninexus@stable@main': {
+      ...installed.instances['dounai/omninexus@stable@main'], package_seq: 2
+    }
+  }
+}, sourceSchema);
+rejects('source-v1 拒绝 package_seq 为 0', {
+  ...installed,
+  instances: {
+    ...installed.instances,
+    'dounai/omninexus@stable@main': {
+      ...installed.instances['dounai/omninexus@stable@main'], package_seq: 0
+    }
+  }
+}, sourceSchema);
+validates('source-v1 接受包序列水位', {
+  ...installed,
+  catalog_state: {
+    ...installed.catalog_state,
+    last_seen_package: { [`${FP}/dounai/omninexus/stable/0.3.3`]: { seq: 2, sha256: FP } }
+  }
+}, sourceSchema);
+rejects('source-v1 拒绝包序列水位缺哈希', {
+  ...installed,
+  catalog_state: {
+    ...installed.catalog_state,
+    last_seen_package: { [`${FP}/dounai/omninexus/stable/0.3.3`]: { seq: 2 } }
   }
 }, sourceSchema);
 rejects('source-v1 拒绝 auxiliary 出现在 active',
@@ -584,7 +628,7 @@ expect('chains-v1 不含默认链路标记，默认链路由实例表隐式生�
   && chainsExample.chains.every((c) => !('is_default' in c)));
 
 // 断言数量固定。误删或跳过断言时，不能只靠 failed 判绿。
-const EXPECTED_ASSERTIONS = 178;
+const EXPECTED_ASSERTIONS = 188;
 const count = report.filter((x) => x.startsWith('通过') || x.startsWith('失败')).length;
 console.log(report.join('\n'));
 console.log('');

@@ -6,8 +6,9 @@
 
   1. 拉现网 catalog（或 --from 本地文件）作为底稿；
   2. sequence 取现网值 +1，generated_at 取当前 UTC，expires 取 +7 天（上限即 7 天）；
-  3. 逐条目下载模块包（或 --modules-dir 用本地副本），重算 sha256 与大小，
-     与目录声明比对——不一致即中止，除非 --update-hashes 显式要求改写；
+  3. 逐条目下载模块包（或 --modules-dir 用本地副本），核对包内版本与 package_seq，
+     重算 sha256 与大小；哈希不一致即中止，除非 --update-hashes 显式要求改写；
+     同版本换包必须已由打包方升 manifest.package_seq，新版本必须从 1 起算；
   4. 调 sign_catalog 签名（工具内含 source_id 预检 + 签后自验）；
   5. 用 K5 公钥再跑一次 verify 复验；
   6. 打印 sftp 上传命令。上传仍由人工执行——脚本不掌握也不该掌握私钥之外的凭据。
@@ -27,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -129,14 +131,19 @@ def main() -> None:
         for entry in doc.get("modules", []):
             entry["expires"] = expires
 
-        # 3) 包哈希核对
+        # 3) 包哈希、版本与包序列核对
         if not args.skip_download_check:
             modules_dir = Path(args.modules_dir) if args.modules_dir else None
             if modules_dir is not None and not modules_dir.is_dir():
                 die(f"--modules-dir 不存在：{modules_dir}")
+            original = {
+                id(e): (e.get("version"), int(e.get("package_seq") or 1))
+                for e in doc.get("modules", [])
+            }
             changed = 0
             for entry in doc.get("modules", []):
                 module_id = entry.get("module_id", "?")
+                old_version, old_seq = original[id(entry)]
                 urls = [s.get("url") for s in entry.get("sources", []) if s.get("url")]
                 if not urls:
                     die(f"{module_id} 没有可用的下载地址")
@@ -153,6 +160,26 @@ def main() -> None:
                             fetch(urls[0], package)
                         except Exception as error:  # noqa: BLE001
                             die(f"{module_id} 下载失败：{error}")
+                with zipfile.ZipFile(package) as archive:
+                    try:
+                        manifest = json.loads(archive.read("manifest.json"))
+                    except KeyError:
+                        die(f"{module_id} 的包内缺少 manifest.json")
+                manifest_seq = int(manifest.get("package_seq") or 1)
+                if manifest.get("version") != entry.get("version"):
+                    die(
+                        f"{module_id} 版本不一致：目录 {entry.get('version')}，"
+                        f"包内 {manifest.get('version')}"
+                    )
+                if old_version == manifest.get("version"):
+                    if manifest_seq <= old_seq:
+                        die(
+                            f"{module_id} 同版本换包必须升 manifest.package_seq："
+                            f"现网已见 {old_seq}，包内仍为 {manifest_seq}"
+                        )
+                elif manifest_seq != 1:
+                    die(f"{module_id} 新版本的 package_seq 必须从 1 起算，实际 {manifest_seq}")
+                entry["package_seq"] = manifest_seq
                 actual_hash = sha256_of(package)
                 actual_size = package.stat().st_size
                 declared_hash = str(entry.get("sha256", "")).removeprefix("sha256:")

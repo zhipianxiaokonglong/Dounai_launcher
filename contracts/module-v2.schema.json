@@ -26,6 +26,12 @@
       "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
       "description": "SemVer 三段，不含预发布与构建元数据。变体由 variant 单独声明，版本串里写 -agent 会被拒。版本单调只在同 publisher_fp、module_id、variant 内比较。"
     },
+    "package_seq": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 1,
+      "description": "包序列。同一 publisher_fp、module_id、variant、version 内单调；模块版本变化时从 1 重新起算。用于识别同版本重打包，不参与 SemVer 比较。老包缺省 1。"
+    },
     "variant": {
       "type": "string",
       "pattern": "^[a-z0-9-]{1,32}$",

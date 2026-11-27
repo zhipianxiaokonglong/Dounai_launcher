@@ -94,6 +94,12 @@
           "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
           "description": "与 manifest v2 一致，只接受 SemVer 三段。"
         },
+        "package_seq": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1,
+          "description": "包序列，与包内 manifest.package_seq 一致。只在同一 publisher_fp、module_id、variant、version 内单调；模块版本变化时从 1 重新起算。老条目缺省 1。"
+        },
         "role": { "enum": ["input", "llm", "output", "shell", "auxiliary"] },
         "name": { "type": "string", "minLength": 1 },
         "publisher_fp": { "$ref": "#/$defs/fingerprint" },

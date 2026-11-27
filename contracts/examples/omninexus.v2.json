@@ -3,6 +3,7 @@
   "module_id": "dounai/omninexus",
   "name": "LLM 编排核心 · OmniNexus",
   "version": "0.1.0",
+  "package_seq": 1,
   "variant": "stable",
   "role": "llm",
   "category": "core",
