@@ -170,6 +170,7 @@ cargo run --bin sign_catalog -- verify --pubkey k5.pub --catalog signed.json
 - M2 收紧 `module-v2` 的 `entry.env` 键名与 `runtime.deps.path`、`deps-v1` 的 `instance_id`、`install-v1` 的绝对路径。新增约束只挡原先允许的非法值，不改已有合法样例，不升文件名版本号。
 - M5 前置的 v1 导入期转换给 `source-v1` 的实例加可选 `manifest_path`，并写清 `module-v2` 的 `schema_version` 只约束运行时、不禁止导入期转换。字段可选，旧 `installed.json` 不用迁移；zip 实例写这个字段由新增的 `allOf` 硬拒。`validate.mjs` 断言 150 → 153。
 - 新增 `package_seq`：`module-v2` 的 manifest、`catalog-v2` 的条目与 `source-v1` 的实例各加可选整数，缺省 1。包序列只在 `publisher_fp/module_id/variant/version` 内比较，模块版本变化时从 1 重新起算。现网已有包和 catalog 条目不含该字段，按缺省 1 读，不补签；新发布的重打包必须升序列，且 manifest 与 catalog 取值一致。`validate.mjs` 断言 178 → 188。
+- 放宽 `module-v2` 的 `files` 键名，允许 `@`。Tauri 图标实际使用 `128x128@2x.png`，运行时 `validate_relative_path` 本来就接受这个字符，收紧只发生在校验器。路径穿越、绝对路径与盘符仍拒绝，不升文件名版本号；`validate.mjs` 断言 188 → 189。
 
 警告：把 `unknown_role_policy` 改成降级为 `auxiliary`，第三方模块会绕过契约自检。不要改这个值。
 

@@ -281,7 +281,7 @@
       "type": "object",
       "propertyNames": {
         "allOf": [
-          { "pattern": "^[A-Za-z0-9._/-]+$" },
+          { "pattern": "^[A-Za-z0-9._@/-]+$" },
           {
             "not": {
               "pattern": "(^|/)\\.\\.(/|$)|^/|^[A-Za-z]:|^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])([./]|$)"

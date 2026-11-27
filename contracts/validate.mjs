@@ -228,6 +228,7 @@ rejects('module_id 缺少 namespace', clone({ module_id: 'omninexus' }), moduleS
 rejects('变体塞进 version 串', clone({ version: '0.3.3-agent' }), moduleSchema);
 rejects('签名段缺 pubkey', clone({ signature: { algo: 'Ed25519', key_id: 'k', signed_at: TIME, value: SIG } }), moduleSchema);
 rejects('files 键含路径穿越', clone({ files: { '../evil.py': `sha256:${HEX}` } }), moduleSchema);
+validates('files 键允许图标名里的 @', clone({ files: { 'src-tauri/icons/128x128@2x.png': `sha256:${HEX}` } }), moduleSchema);
 rejects('manifest 自述 instance_id', clone({ instance_id: 'x' }), moduleSchema);
 rejects('auxiliary 缺 auxiliary_kind', clone({ role: 'auxiliary' }), moduleSchema);
 rejects('非 shell 缺 {venv_python}', clone({ entry: { ...base.entry, command: 'python -m omninexus' } }), moduleSchema);
@@ -628,7 +629,7 @@ expect('chains-v1 不含默认链路标记，默认链路由实例表隐式生�
   && chainsExample.chains.every((c) => !('is_default' in c)));
 
 // 断言数量固定。误删或跳过断言时，不能只靠 failed 判绿。
-const EXPECTED_ASSERTIONS = 188;
+const EXPECTED_ASSERTIONS = 189;
 const count = report.filter((x) => x.startsWith('通过') || x.startsWith('失败')).length;
 console.log(report.join('\n'));
 console.log('');
