@@ -117,10 +117,14 @@ sha256sum /tmp/c.json <catalog.json>
 | 3 | 2026-11-14 | 四个模块重打：`dounai-input 0.2.2`、`omninexus 0.3.5`、`moodvoice 1.0.1`、首次发布的 `dounai-ui 0.3.1`（shell） |
 | 4 | 2026-11-15 | 续期重签，四个条目与哈希均未变，窗口至 2026-11-22；同日发布启动器 `v0.4.0`（GitHub release，不进 catalog） |
 | 5 | 2026-11-22 | 到期后重签，`sequence` 4 → 5，四个条目与哈希均未变，窗口至 2026-11-29；同日发布启动器 `v0.4.1` |
+| 6 | 2026-11-27 | 三个数据面包加入 `container` 声明，`sequence` 5 → 6；模块版本各升一个 patch，窗口至 2026-12-04 |
+| 7 | 2026-11-27 | 四个包以 `package_seq=2` 重签，文件名加 `-p2` 后缀，模块版本不变；`sequence` 6 → 7，窗口至 2026-12-04 |
 
 `sequence=3` 中三个数据面模块的 patch 号比上游仓库 `pyproject.toml` 里的版本各高一档。上游改了代码但没有改版本号，而当时 catalog 的版本单调只看版本串，同版本换哈希不会让已装用户看到更新，所以重新打包时由发布方升 patch。这条做法已由 `package_seq` 替代：模块版本继续跟上游 SemVer，重打包只升 manifest 与 catalog 条目的 `package_seq`。同一模块版本内序列单调，版本变化时序列从 1 重新起算。`scripts/release-catalog.py` 会核对包内 manifest 的 `package_seq`，同版本换包未升序列即中止。
 
 `dounai-ui` 是首个 shell 包，内容只有 `tauri build --no-bundle` 产出的单个 `dounai.exe`（前端资源已内嵌），入口写 `{module_dir}/dounai.exe`。这也暴露过一处契约缺口：旧规则要求 shell 的 `entry.command` 含 `{install_root}`，而 `{install_root}` 是只读程序根，zip 包解压在 `data_root/instances/<key>/package`，照旧规则打的包一定起不来。契约已改为 `{module_dir}`。
+
+`package_seq` 进入分发后，同版本重打包必须用新文件名承载新序列。现网 2026-11-27 的 p2 包使用 `-p2` 后缀，旧 p1 文件保留；旧 catalog 的哈希与下载地址不会失效，新 catalog 只指向 p2 文件。
 
 重签用 `scripts/release-catalog.py`，脚本拉现网底稿、`sequence+1`、7 天窗、逐条重算包哈希、调 `sign_catalog` 签名并复验。条目自带的 `expires` 跟着 catalog 顶层窗口一起刷新，只刷顶层会让启动器在 catalog 仍有效时把每个条目都判成过期。
 
@@ -173,7 +177,7 @@ K1 与 K5 都已生成并内置。模块包与已签名的 `catalog.json` 已上
 | K5 签出的 catalog | 离线验签通过，篡改条目被硬拒 |
 | SourceForge 项目 | 已创建，4 个模块包与 catalog.json 已上传（2026-11-14） |
 | SourceForge 上传通道 | 已实测，SSH 认证与目录写入通过 |
-| 远程 catalog 分发 | 已启用，现网 `sequence=5`，有效期至 2026-11-29 |
+| 远程 catalog 分发 | 已启用，现网 `sequence=7`，有效期至 2026-12-04；四个模块包为 `package_seq=2` |
 | 真机安装 | 正式安装包在 Win11 虚拟机实测通过，数据根在卸载后保留 |
 
 catalog 过期（或 `sequence` 未推进）时 `refresh_catalog` 返回 `unavailable`，这是 fail-closed，不是故障。
