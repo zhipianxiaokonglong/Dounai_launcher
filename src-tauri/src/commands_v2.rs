@@ -835,6 +835,12 @@ pub struct InstanceRuntimeView {
     /// `None` 表示没有记录（未准备或 shell）。`Some(false)` 只说明「这个包的 manifest
     /// 没声明快照哈希，这份快照是运行时算出来的」，不是错误，界面据此提示一句。
     pub env_pinned: Option<bool>,
+    /// 实例当前引擎。老实例读档时按 native 处理。
+    pub engine: launcher_core::m2::Engine,
+    /// manifest 是否声明了 container 段。为 false 时界面不显示 docker 选项。
+    pub container_supported: bool,
+    /// 本机 Docker 是否可用（装了且引擎在跑）。为 false 时禁用 docker 选项并给提示。
+    pub docker_available: bool,
 }
 
 #[tauri::command]
@@ -852,12 +858,35 @@ pub fn list_instance_views(
         .map(|i| i.module_id.clone())
         .filter(|id| state.is_disabled(id))
         .collect();
+    // Docker 探测只在存在容器实例时才跑：绝大多数用户没有 Docker，
+    // 列视图是高频操作，不该每次都起一个 docker.exe。
+    let any_docker = instances
+        .iter()
+        .any(|i| i.engine == launcher_core::m2::Engine::Docker);
+    let engine = if any_docker {
+        crate::docker::DockerEngine::detect().ok()
+    } else {
+        None
+    };
+    let docker_available = engine
+        .as_ref()
+        .map(|e| e.ensure_ready().is_ok())
+        .unwrap_or(false);
     let prepared: BTreeSet<String> = instances
         .iter()
         .filter(|i| {
-            // shell 不需要运行时，直接算就绪；其余要能读到生成好的 venv。
-            !i.role.needs_runtime()
-                || launcher_core::verify_instance(&state.paths, &i.instance_id).is_ok()
+            // shell 不需要运行时，直接算就绪。
+            if !i.role.needs_runtime() {
+                return true;
+            }
+            // 容器实例：准备好等于镜像已构建；没有引擎或镜像缺失都要先构建。
+            if i.engine == launcher_core::m2::Engine::Docker {
+                return engine
+                    .as_ref()
+                    .map(|e| e.image_exists(&crate::docker::image_tag(&i.instance_id)))
+                    .unwrap_or(false);
+            }
+            launcher_core::verify_instance(&state.paths, &i.instance_id).is_ok()
         })
         .map(|i| i.instance_id.clone())
         .collect();
@@ -874,6 +903,7 @@ pub fn list_instance_views(
                     .map(|value| (i.instance_id.clone(), value))
             })
             .collect(),
+        docker_available,
     };
     compose_instance_views(
         instances,
@@ -902,6 +932,8 @@ struct EnvFacts {
     prepared: BTreeSet<String>,
     /// 快照是否由签名包锚定；没有记录的实例不在表里。
     pinned: std::collections::BTreeMap<String, bool>,
+    /// 本机 Docker 是否可用。所有实例共享一份探测结果。
+    docker_available: bool,
 }
 
 /// 卡片展示用的清单摘要。
@@ -909,6 +941,7 @@ struct EnvFacts {
 struct ManifestBrief {
     name: String,
     admin_ui: Option<AdminUiView>,
+    container_supported: bool,
 }
 
 /// 读模块根 manifest 取展示字段。
@@ -922,9 +955,11 @@ fn manifest_brief(state: &AppStateV2, instance: &Instance) -> ManifestBrief {
             return ManifestBrief {
                 name: instance.module_id.clone(),
                 admin_ui: None,
+                container_supported: false,
             }
         }
     };
+    let container_supported = raw.get("container").is_some();
     let name = raw
         .get("name")
         .and_then(|v| v.as_str())
@@ -951,7 +986,7 @@ fn manifest_brief(state: &AppStateV2, instance: &Instance) -> ManifestBrief {
                 .unwrap_or(default_requires_running),
         })
     });
-    ManifestBrief { name, admin_ui }
+    ManifestBrief { name, admin_ui, container_supported }
 }
 
 /// 组合逻辑单独成函数：命令层只取数据，排序、端口回填与 active 判定都在这里，
@@ -969,6 +1004,8 @@ fn compose_instance_views(
         .into_iter()
         .map(|instance| {
             let brief = briefs.get(&instance.instance_id);
+            let engine = instance.engine;
+            let container_supported = brief.is_some_and(|b| b.container_supported);
             InstanceRuntimeView {
                 name: brief
                     .map(|b| b.name.clone())
@@ -979,6 +1016,9 @@ fn compose_instance_views(
                 disabled: disabled.contains(&instance.module_id),
                 prepared: env_facts.prepared.contains(&instance.instance_id),
                 env_pinned: env_facts.pinned.get(&instance.instance_id).copied(),
+                engine,
+                container_supported,
+                docker_available: env_facts.docker_available,
                 snapshot: snapshots.get(&instance.instance_id).cloned(),
                 instance,
             }
@@ -994,6 +1034,53 @@ pub fn set_module_enabled(
     state
         .resolve_instance(&request.module_id)
         .map(|_| state.set_disabled(&request.module_id, !request.enabled))
+}
+
+/// 切换实例的运行引擎。只在用户显式选择时调用，安装流程不会自动切。
+///
+/// 三道门禁：目标引擎有声明、切 docker 时本机引擎可用、实例已停止。
+/// 前两条拦住配置错误，第三条避免切换过程中旧进程还在跑、端口冲突。
+#[tauri::command]
+pub fn set_instance_engine(
+    state: State<'_, AppStateV2>,
+    supervisor: State<'_, Supervisor>,
+    instance_id: String,
+    engine: String,
+) -> Result<(), String> {
+    let desired = match engine.as_str() {
+        "native" => launcher_core::m2::Engine::Native,
+        "docker" => launcher_core::m2::Engine::Docker,
+        _ => return Err(format!("未知引擎：{engine}")),
+    };
+    let instance = state
+        .instance(&instance_id)
+        .ok_or_else(|| format!("实例不存在：{instance_id}"))?;
+    if instance.engine == desired {
+        return Ok(());
+    }
+    if desired == launcher_core::m2::Engine::Docker {
+        if !instance.role.needs_runtime() {
+            return Err(format!("{:?} 角色不支持容器引擎", instance.role));
+        }
+        let raw = read_instance_manifest(&state, &instance)?;
+        if !raw.get("container").is_some() {
+            return Err("这个模块的 manifest 没有 container 声明，不能切到容器引擎".into());
+        }
+        let docker = crate::docker::DockerEngine::detect().map_err(|e| e.to_string())?;
+        docker.ensure_ready().map_err(|e| e.to_string())?;
+    }
+    if supervisor.owns(&instance_id) {
+        return Err("请先停止实例，再切换引擎".into());
+    }
+    state.mutate_installed(|installed| {
+        let target = installed
+            .instances
+            .get_mut(&instance_id)
+            .ok_or_else(|| format!("实例不存在：{instance_id}"))?;
+        target.engine = desired;
+        Ok(())
+    })?;
+    Ok(())
 }
 
 #[tauri::command]

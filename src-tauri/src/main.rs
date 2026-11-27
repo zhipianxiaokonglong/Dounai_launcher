@@ -159,6 +159,7 @@ fn main() {
             dounai_launcher::env_probe::probe_environment,
             // v2 新增命令。
             dounai_launcher::commands_v2::list_instance_views,
+            dounai_launcher::commands_v2::set_instance_engine,
             dounai_launcher::commands_v2::instance_usage,
             dounai_launcher::commands_v2::restart_instance,
             dounai_launcher::commands_v2::switch_active,

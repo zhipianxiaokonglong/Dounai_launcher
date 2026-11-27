@@ -9,6 +9,7 @@ import {
   isDesktop,
   removeLocalModule,
   restartInstance,
+  setInstanceEngine,
   setModuleEnabled,
   startModule,
   stopModule,
@@ -402,10 +403,19 @@ function buildInstanceBlock(view: InstanceRuntimeView): HTMLElement {
     // 外部/辅助实例也可能是 active，但没有切换控件，保留只读标签说明状态。
     chips.push('<span class="chip chip--active">当前实例</span>');
   }
+  if (view.engine === "docker") {
+    chips.push('<span class="chip chip--docker" title="这个实例用本机 Docker 容器运行">容器</span>');
+  }
   if (external) chips.push('<span class="chip chip--warn">外部启动</span>');
   else if (view.instance.source_kind === "dir") chips.push('<span class="chip chip--warn">未验证</span>');
   if (view.disabled) chips.push('<span class="chip chip--stop">已停用</span>');
-  if (!view.prepared && !isRunning(view)) chips.push('<span class="chip chip--warn">依赖未装</span>');
+  if (!view.prepared && !isRunning(view)) {
+    chips.push(
+      view.engine === "docker"
+        ? '<span class="chip chip--warn">镜像未构建</span>'
+        : '<span class="chip chip--warn">依赖未装</span>',
+    );
+  }
   // 包内没声明 snapshot_sha256 时，这份快照是运行时算出来的，不是发布者的承诺。
   // 不是错误，但要让人知道「换成重装能恢复锚定」这条线索存在。
   if (view.prepared && view.env_pinned === false && view.instance.source_kind === "zip") {
@@ -584,7 +594,12 @@ function instanceButtons(view: InstanceRuntimeView): string {
   const disabledAttr = view.disabled ? " disabled title=\"模块已停用，先启用\"" : "";
   // 依赖没装就启动只会失败，还容易让人以为模块坏了。先给装依赖这一步。
   if (!view.prepared) {
-    return `<button class="btn btn--sm btn--primary" type="button" data-act="prepare" data-id="${id}"${disabledAttr} title="这个模块要先装依赖才能启动">安装依赖</button>`;
+    const docker = view.engine === "docker";
+    const label = docker ? "构建镜像" : "安装依赖";
+    const hint = docker
+      ? "先在本机 Docker 上构建这个模块的镜像，再启动容器"
+      : "这个模块要先装依赖才能启动";
+    return `<button class="btn btn--sm btn--primary" type="button" data-act="prepare" data-id="${id}"${disabledAttr} title="${hint}">${label}</button>`;
   }
   return `<button class="btn btn--sm btn--primary" type="button" data-act="start" data-id="${id}"${disabledAttr}>启动</button>`;
 }
@@ -603,9 +618,27 @@ function instanceMenuHtml(view: InstanceRuntimeView): string {
   if (!isExternal(view)) {
     items.push(`<button type="button" data-act="restart" data-id="${id}">重启</button>`);
     if (view.instance.role !== "shell") {
+      if (view.engine === "docker") {
+        items.push(`<button type="button" data-act="prepare" data-id="${id}">重新构建镜像</button>`);
+      } else {
+        items.push(
+          `<button type="button" data-act="prepare" data-id="${id}">安装依赖</button>`,
+          `<button type="button" data-act="prepare-offline" data-id="${id}">安装依赖（离线）</button>`,
+        );
+      }
+    }
+    // 引擎切换只在 manifest 声明了 container 时出现。docker 不可用时禁用并说明原因。
+    if (view.container_supported) {
+      const target = view.engine === "docker" ? "native" : "docker";
+      const label = view.engine === "docker" ? "改用本机进程" : "改用 Docker 容器";
+      const blocked = target === "docker" && !view.docker_available;
+      const hint = blocked
+        ? "未检测到可用的 Docker 引擎。请先安装并启动 Docker Desktop"
+        : target === "docker"
+          ? "停掉当前进程后切换；切换前要先构建镜像"
+          : "停掉当前容器后切回本机进程运行";
       items.push(
-        `<button type="button" data-act="prepare" data-id="${id}">安装依赖</button>`,
-        `<button type="button" data-act="prepare-offline" data-id="${id}">安装依赖（离线）</button>`,
+        `<button type="button" data-act="switch-engine" data-id="${id}" data-engine="${target}"${blocked ? " disabled" : ""} title="${hint}">${label}</button>`,
       );
     }
     if (view.instance.source_kind === "dir") {
@@ -673,6 +706,10 @@ function bindBodyActions(body: HTMLElement): void {
     { act: "confirm-source", run: (node) => confirmSource(node.dataset.id ?? "") },
     { act: "prepare", run: (node) => prepareEnv(node.dataset.id ?? "", true) },
     { act: "prepare-offline", run: (node) => prepareEnv(node.dataset.id ?? "", false) },
+    {
+      act: "switch-engine",
+      run: (node) => switchEngine(node.dataset.id ?? "", node.dataset.engine === "docker" ? "docker" : "native"),
+    },
     { act: "admin", run: (node) => openAdmin(node.dataset.id ?? "") },
     { act: "toggle", run: (node) => toggleModule(node.dataset.id ?? "") },
     { act: "uninstall", run: (node) => askUninstall(node.dataset.id ?? "") },
@@ -944,6 +981,34 @@ async function prepareEnv(instanceId: string, allowOnline = true): Promise<boole
     patchEnvJob(instanceId);
     await refreshModules();
   }
+}
+
+/** 切换实例的运行引擎。只改标记并停掉正在跑的实例，环境准备交给下一步。 */
+async function switchEngine(instanceId: string, engine: "native" | "docker"): Promise<void> {
+  const toDocker = engine === "docker";
+  confirmModal({
+    title: toDocker ? "改用 Docker 容器？" : "改用本机进程？",
+    subtitle: instanceId,
+    confirmLabel: "切换",
+    bodyHtml: `
+      <div class="alert">
+        <b>会先停掉这个实例，再改运行方式</b>
+        ${toDocker
+          ? "切到容器后要先点「构建镜像」，构建完才能启动；镜像只在本机生成。"
+          : "切回本机进程后要先点「安装依赖」，装完才能启动。已有的容器会保留数据目录。"}
+        实例的数据目录不受影响；切换只改运行方式，不改包内容。
+      </div>
+    `,
+    onConfirm: async () => {
+      try {
+        await setInstanceEngine(instanceId, engine);
+        toast(toDocker ? "已切到容器，下一步先构建镜像" : "已切到本机进程，下一步先安装依赖", "ok");
+        await refreshModules();
+      } catch (error) {
+        toast(`切换失败：${describeError(error)}`, "error");
+      }
+    },
+  });
 }
 
 /** 管理页是主界面里的独立视图，不再弹独立窗口。 */

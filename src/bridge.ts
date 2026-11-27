@@ -813,6 +813,8 @@ export type InstanceCategory = "core" | "optional" | "reserved";
 /** 四级验签结果；D 类硬拒，永远不会出现在实例表里。 */
 export type InstallVerdict = "A" | "B" | "C" | "D";
 export type InstanceSourceKind = "zip" | "dir";
+/** 运行引擎。老实例读档时按 native 处理。 */
+export type Engine = "native" | "docker";
 export type Phase = "stopped" | "starting" | "running" | "failed" | "stopping";
 export type ProbeState = "not_checked" | "pending" | "healthy" | "unhealthy";
 
@@ -843,6 +845,8 @@ export interface Instance {
   confirmed_at: string;
   installed_at: string;
   source_kind: InstanceSourceKind;
+  /** 缺省 native；读老实例时后端会补上。 */
+  engine?: Engine;
   source_path: string | null;
   git?: GitObservation | null;
   pinned: boolean;
@@ -890,8 +894,14 @@ export interface InstanceRuntimeView {
   port: number | null;
   active: boolean;
   disabled: boolean;
-  /** 依赖环境是否已就绪；未就绪时界面先引导装依赖，不给「启动」。 */
+  /** 依赖环境是否已就绪；docker 实例表示镜像已构建。 */
   prepared: boolean;
+  /** 实例当前引擎。 */
+  engine: Engine;
+  /** manifest 是否声明了 container 段。为 false 时不显示容器选项。 */
+  container_supported: boolean;
+  /** 本机 Docker 是否可用。为 false 时禁用容器选项并给提示。 */
+  docker_available: boolean;
   /** 快照是否由签名包锚定；null 表示无记录（未准备或 shell）。 */
   env_pinned: boolean | null;
   snapshot: InstanceSnapshot | null;
@@ -972,6 +982,11 @@ export async function prepareInstanceEnv(
   allowOnline = true,
 ): Promise<string> {
   return call<string>("prepare_instance_env", { instanceId, allowOnline });
+}
+
+/** 切换实例的运行引擎。实例须先停止；切 docker 要求 manifest 有 container 声明。 */
+export async function setInstanceEngine(instanceId: string, engine: Engine): Promise<void> {
+  await call("set_instance_engine", { instanceId, engine });
 }
 
 export interface InstanceLogs {

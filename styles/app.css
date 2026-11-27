@@ -500,6 +500,13 @@ code,
   background: var(--accent-soft);
 }
 
+/* 容器实例：中性技术标记，不与「外部启动」「未验证」等警告态混色。 */
+.chip--docker {
+  color: var(--fg-2);
+  border-color: var(--line-2);
+  background: var(--panel-2);
+}
+
 /* 当前实例单选：选中态是实心强调，未选中态是描边可点的中性色。
    两者都带 radio 语义（aria-pressed），颜色之外还有文字区分。 */
 button.active-pick {
