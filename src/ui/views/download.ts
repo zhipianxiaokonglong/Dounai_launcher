@@ -137,7 +137,9 @@ export function groupModules(entries: CatalogEntry[]): ModuleGroup[] {
           ...v,
           entries: [...v.entries].sort(
             (a, b) =>
-              compareVersion(a.version, b.version) || a.source_id.localeCompare(b.source_id),
+              compareVersion(a.version, b.version)
+              || b.package_seq - a.package_seq
+              || a.source_id.localeCompare(b.source_id),
           ),
         }))
         .sort(
@@ -464,6 +466,7 @@ function stateChip(entry: CatalogEntry): string {
   if (entry.revoked || entry.installed_state === "downgrade") return `<span class="chip chip--fail">版本回退 / 已撤销</span>`;
   if (entry.installed_state === "incompatible") return `<span class="chip chip--fail">与当前启动器不兼容</span>`;
   if (entry.installed_state === "upgrade") return `<span class="chip chip--run">可升级</span>`;
+  if (entry.installed_state === "package_upgrade") return `<span class="chip chip--run">可更新修订</span>`;
   if (entry.installed_state === "installed") return `<span class="chip">已安装</span>`;
   return "";
 }
@@ -485,10 +488,11 @@ function entryRow(entry: CatalogEntry): string {
     || entry.installed_state === "incompatible";
   const label = blocked ? "无法安装"
     : entry.installed_state === "installed" ? "重装"
-    : entry.installed_state === "upgrade" ? "升级" : "安装";
+    : entry.installed_state === "upgrade" ? "升级"
+    : entry.installed_state === "package_upgrade" ? "更新修订" : "安装";
   return `<div class="cat-row" data-key="${esc(entry.entry_key)}">
     <div class="cat-main">
-      <div><b>v${esc(entry.version)}</b> ${stateChip(entry)}</div>
+      <div><b>v${esc(entry.version)} · 包修订 ${entry.package_seq}</b> ${stateChip(entry)}</div>
       <span class="cap">${esc(entry.source_name)}（${entry.source_kind === "official" ? "官方" : "社区"}） · ${formatBytes(entry.size)}${entry.note ? ` · ${esc(entry.note)}` : ""}</span>
       <details class="dl-verify">
         <summary>验签详情</summary>

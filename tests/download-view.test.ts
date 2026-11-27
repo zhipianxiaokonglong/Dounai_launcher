@@ -27,6 +27,7 @@ function entry(over: Partial<CatalogEntry> & Pick<CatalogEntry, "entry_key">): C
     variant: "stable",
     name: "输入模块",
     version: "1.0.0",
+    package_seq: 1,
     role: "input",
     sha256: "aa".repeat(32),
     size: 1024,
@@ -147,6 +148,18 @@ describe("groupModules", () => {
       .find((g) => g.moduleId === "dounai/input")
       ?.variants.find((v) => v.variant === "stable");
     expect(stable?.entries.map((e) => e.version)).toEqual(["1.2.0", "1.0.0", "0.9.0"]);
+  });
+
+  it("同一版本的多修订按包序列从大到小排", () => {
+    const revisions = [
+      entry({ entry_key: "revision-1", version: "1.0.0", package_seq: 1 }),
+      entry({ entry_key: "revision-3", version: "1.0.0", package_seq: 3 }),
+      entry({ entry_key: "revision-2", version: "1.0.0", package_seq: 2 }),
+    ];
+    const stable = groupModules(revisions)
+      .find((g) => g.moduleId === "dounai/input")
+      ?.variants.find((v) => v.variant === "stable");
+    expect(stable?.entries.map((e) => e.package_seq)).toEqual([3, 2, 1]);
   });
 
   it("模块之间按角色顺序排：输入模块在模型模块之前", () => {

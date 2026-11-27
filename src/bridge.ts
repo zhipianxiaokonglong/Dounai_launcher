@@ -112,6 +112,8 @@ export interface CatalogEntry {
   variant: string;
   name: string;
   version: string;
+  /** 包序列：同一模块版本内递增，用来识别重打包。 */
+  package_seq: number;
   role: Role;
   /** 目录声明的整包哈希，安装时 Rust 用它校验下载结果。 */
   sha256: string;
@@ -123,7 +125,7 @@ export interface CatalogEntry {
   min_version: string | null;
   expires: string;
   revoked: boolean;
-  installed_state: "available" | "installed" | "upgrade" | "downgrade" | "incompatible";
+  installed_state: "available" | "installed" | "upgrade" | "package_upgrade" | "downgrade" | "incompatible";
   auto_update: boolean;
   source_revoked: boolean;
   note: string | null;
@@ -519,6 +521,7 @@ export interface LocalPackagePreview {
   module_id: string;
   name: string;
   version: string;
+  package_seq: number;
   variant: string;
   role: string;
   category: string;

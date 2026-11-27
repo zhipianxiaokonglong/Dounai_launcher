@@ -287,7 +287,7 @@ function renderPkgResult(): void {
       "模块",
       `${esc(preview.name)} <span class="cap" style="margin:0">${esc(preview.module_id)} · ${esc(preview.variant)}</span>`,
     ],
-    ["版本", esc(preview.version)],
+    ["版本", `${esc(preview.version)} · 包修订 ${preview.package_seq}`],
     ["角色", esc(ROLE_TITLE[preview.role as Role] ?? preview.role)],
     ["内容", `${preview.files} 个文件 · ${fmtBytes(preview.bytes)}`],
     ["签名", trustStatus(preview)],
