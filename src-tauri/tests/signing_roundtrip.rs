@@ -49,6 +49,8 @@ fn build_signed_zip(sk: &SigningKey) -> Vec<u8> {
         b"[project]\nname = \"omninexus\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
+    // 样例声明了 container，随包必须有受签的 Dockerfile。
+    std::fs::write(src.join("Dockerfile"), b"FROM python:3.13-slim\n").unwrap();
 
     let mut manifest: Value = serde_json::from_str(EXAMPLE).unwrap();
     check_manifest_basics(&manifest).unwrap();
@@ -80,7 +82,7 @@ fn tool_signed_package_is_trusted_by_the_runtime() {
 
     let verified = verify_zip(&bytes, &ZipExpectation::default()).unwrap();
     assert_eq!(verified.manifest.module_id, "dounai/omninexus");
-    assert_eq!(verified.files.len(), 1);
+    assert_eq!(verified.files.len(), 2);
     assert!(verified.manifest.is_signed());
 
     let store = TrustStore::new(&fp, BUILTIN_K5_FINGERPRINT).unwrap();
