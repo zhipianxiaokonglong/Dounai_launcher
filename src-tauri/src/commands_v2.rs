@@ -852,6 +852,20 @@ pub fn list_instance_views(
     let mut instances: Vec<Instance> =
         state.with_installed(|s| s.instances.values().cloned().collect());
     instances.sort_by(|a, b| a.instance_id.cmp(&b.instance_id));
+    // 目录源码的 git.head 可能在上次确认后变化；列表视图刷新一次，
+    // 让 UI 能提前显示「确认变更并启动」，而不是等启动失败才发现。
+    let now = launcher_core::time::utc_now();
+    for instance in &mut instances {
+        if instance.source_kind != InstanceSourceKind::Dir {
+            continue;
+        }
+        let Some(path) = instance.source_path.as_deref() else {
+            continue;
+        };
+        if let Ok(observed) = observe_source(Path::new(path), &now) {
+            instance.git = Some(observed.to_git_observation());
+        }
+    }
     let ports = assign_ports(&state, supervisor.roles(), &instances);
     let active = state.with_installed(|s| s.active.clone());
     let disabled: BTreeSet<String> = instances
