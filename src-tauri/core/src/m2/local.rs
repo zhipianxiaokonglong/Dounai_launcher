@@ -24,6 +24,19 @@ const SKIP_DIRS: &[&str] = &[
     ".staging",
     "dist",
     "build",
+    // Local runtime state and test caches are not source. A module can keep
+    // gigabytes of generated audio/SQLite here; hashing it would reject an
+    // otherwise unchanged source tree before it can start.
+    ".data",
+    "data",
+    "media",
+    "cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".mypy_cache",
+    "htmlcov",
+    ".pytest-tmp",
+    ".selftest-tmp",
 ];
 const MAX_FILES: usize = 2_000;
 const MAX_HASHED_BYTES: u64 = 64 * 1024 * 1024;
