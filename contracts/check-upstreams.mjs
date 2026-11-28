@@ -91,7 +91,17 @@ for (const [id, file] of Object.entries(upstreams)) {
 }
 
 const dataPlane = doc.roles.filter((r) => r.kind === 'data_plane').map((r) => r.id).sort();
-const adapters = read('Dounai/src/upstream/adapters.ts');
+// Dounai 已把 core 拆到 packages/core；旧 tag 仍是 src/upstream。两种布局都兼容。
+const adapterCandidates = [
+  'Dounai/packages/core/src/upstream/adapters.ts',
+  'Dounai/src/upstream/adapters.ts',
+];
+const adapterPath = adapterCandidates.find((rel) => fs.existsSync(path.join(root, rel)));
+if (!adapterPath) {
+  console.error('缺少 Dounai 的 upstream/adapters.ts（新旧布局都不存在）');
+  process.exit(1);
+}
+const adapters = read(adapterPath);
 const block = adapters.match(/DEFAULT_ENDPOINTS[^=]*=\s*\{([\s\S]*?)\}/);
 check('组装层声明了 DEFAULT_ENDPOINTS', Boolean(block));
 if (block) {
