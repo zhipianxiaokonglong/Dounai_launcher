@@ -666,7 +666,13 @@ function cardFootHtml(moduleId: string, views: InstanceRuntimeView[]): string {
   // 点了只会打开一个连不上的页面。
   const adminReady = adminUi !== null && (!adminUi.requires_running || canManage);
   const dirInstance = views.find((view) => view.instance.source_kind === "dir");
-  const needsConfirm = dirInstance && !dirInstance.instance.head_confirmed;
+  // 目录源码以 HEAD 为信任锚：没有确认过，或确认后 HEAD 又变了，都必须重新确认。
+  // 后端会硬拒未确认的目录实例；这里必须同步给出按钮，否则用户只能看到「启动失败」。
+  const confirmedHead = dirInstance?.instance.head_confirmed;
+  const currentHead = dirInstance?.instance.git?.head;
+  const needsConfirm = Boolean(
+    dirInstance && (!confirmedHead || (currentHead && confirmedHead !== currentHead)),
+  );
   const disabled = views[0]?.disabled ?? false;
 
   const parts: string[] = [];
@@ -831,7 +837,15 @@ async function startOne(instanceId: string): Promise<void> {
     toast(`正在启动 ${instanceId}…`);
     const result = await startModule(instanceId);
     if (result.run === "failed") {
-      toast(`启动失败：${result.last_error ?? "未知原因"}`, "error");
+      const reason = result.last_error ?? "未知原因";
+      // 目录源码的 HEAD 变了会被后端硬拒。此时不能只弹一句失败，
+      // 必须把用户带到「确认源码现状」——否则界面上没有任何恢复入口。
+      if (/HEAD.*(变化|变更)|重新确认|已确认.*当前/.test(reason)) {
+        toast("本地源码已变化，需要重新确认后启动", "error");
+        await confirmSource(instanceId);
+        return;
+      }
+      toast(`启动失败：${reason}`, "error");
     } else if (result.external) {
       toast(`${instanceId} 已在外部运行，本次没有重启`, "ok");
     } else {
@@ -839,7 +853,13 @@ async function startOne(instanceId: string): Promise<void> {
       toast(`已启动 ${instanceId}${pid}`, "ok");
     }
   } catch (error) {
-    toast(`启动失败：${describeError(error)}`, "error");
+    const reason = describeError(error);
+    if (/HEAD.*(变化|变更)|重新确认|已确认.*当前/.test(reason)) {
+      toast("本地源码已变化，需要重新确认后启动", "error");
+      await confirmSource(instanceId);
+      return;
+    }
+    toast(`启动失败：${reason}`, "error");
   } finally {
     inFlight.delete(`start:${instanceId}`);
   }
