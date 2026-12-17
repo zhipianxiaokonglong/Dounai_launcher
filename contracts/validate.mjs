@@ -132,6 +132,7 @@ const retentionSchema = read('retention-v1.schema.json');
 const installSchema = read('install-v1.schema.json');
 const depsSchema = read('deps-v1.schema.json');
 const chainsSchema = read('chains-v1.schema.json');
+const endpointsSchema = read('endpoints-v1.schema.json');
 
 report.push('== 角色枚举 ==');
 const roleIds = roles.roles.map((r) => r.id);
@@ -499,6 +500,21 @@ for (const [name, file, schema] of [
   validates(`${name} 通过 ${schema.$id.split('/').pop()}`, read(file), schema);
 }
 
+report.push('== 运行时端点清单契约 ==');
+const endpointsExample = read('examples/state/endpoints.json');
+validates('endpoints-v1 接受启动器写出的清单样例', endpointsExample, endpointsSchema);
+validates('endpoints-v1 接受空端点表', { ...endpointsExample, endpoints: {} }, endpointsSchema);
+rejects('endpoints-v1 拒绝远程地址', {
+  ...endpointsExample, endpoints: { llm: 'http://192.168.1.2:8102/' }
+}, endpointsSchema);
+rejects('endpoints-v1 拒绝 https', {
+  ...endpointsExample, endpoints: { llm: 'https://127.0.0.1:8102/' }
+}, endpointsSchema);
+rejects('endpoints-v1 拒绝未知键', {
+  ...endpointsExample, endpoints: { unknown: 'http://127.0.0.1:8101/' }
+}, endpointsSchema);
+rejects('endpoints-v1 拒绝错误版本', { ...endpointsExample, schema_version: 2 }, endpointsSchema);
+
 report.push('== M8 多源契约 ==');
 const sourcesExample = read('examples/state/sources.json');
 const communitySource = {
@@ -629,7 +645,7 @@ expect('chains-v1 不含默认链路标记，默认链路由实例表隐式生�
   && chainsExample.chains.every((c) => !('is_default' in c)));
 
 // 断言数量固定。误删或跳过断言时，不能只靠 failed 判绿。
-const EXPECTED_ASSERTIONS = 189;
+const EXPECTED_ASSERTIONS = 195;
 const count = report.filter((x) => x.startsWith('通过') || x.startsWith('失败')).length;
 console.log(report.join('\n'));
 console.log('');

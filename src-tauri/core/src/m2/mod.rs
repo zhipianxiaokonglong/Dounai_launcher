@@ -6,6 +6,7 @@
 pub mod adapters;
 pub mod catalog;
 pub mod contract_probe;
+pub mod endpoints;
 pub mod installed;
 pub mod local;
 pub mod manifest;

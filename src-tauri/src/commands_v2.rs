@@ -48,6 +48,7 @@ use launcher_core::m2::adapters::RemoteCatalogAdapter;
 use launcher_core::m2::catalog::{
     check_update_allowed, select_catalog_entry, version_key, CatalogEntry,
 };
+use launcher_core::m2::endpoints::EndpointsDoc;
 use launcher_core::m2::installed::Instance;
 use launcher_core::m2::local::{observe_source, validate_local_dir};
 use launcher_core::m2::manifest::PackageManifest;
@@ -63,8 +64,8 @@ use launcher_core::m2::{semver_cmp, Category, InstanceSourceKind, Verdict, MAX_U
 use launcher_core::manifest::{ModuleManifestV2, Role};
 
 use crate::lifecycle_ops::{
-    all_instances, assign_ports, build_start_request, ordered_instances, package_dir,
-    write_manifest,
+    all_instances, assign_ports, build_start_request, load_endpoints,
+    ordered_instances, package_dir, refresh_endpoints, write_manifest,
 };
 use crate::lifecycle_runtime::Supervisor;
 use crate::m2_http::ReqwestCatalogFetcher;
@@ -620,6 +621,10 @@ fn start_instance(
     // 探不通就把旧的外部标记清掉，允许接管这个端口。
     supervisor.clear_external(&instance.instance_id);
 
+    // 任何实例启动前重算端点清单：shell 可能正在被拉起，数据面端口刚确定，
+    // 先写盘再 spawn，保证 Dounai 一启动就能读到正确的上游地址。
+    refresh_endpoints(state, supervisor.roles())?;
+
     let plan = build_start_request(state, instance, port, supervisor.roles())?;
     supervisor.start(plan.request).map(StartOutcome::Managed)
 }
@@ -1036,9 +1041,10 @@ pub fn set_module_enabled(
     state: State<'_, AppStateV2>,
     request: SetEnabledRequest,
 ) -> Result<(), String> {
-    state
-        .resolve_instance(&request.module_id)
-        .map(|_| state.set_disabled(&request.module_id, !request.enabled))
+    state.resolve_instance(&request.module_id)?;
+    state.set_disabled(&request.module_id, !request.enabled);
+    let roles = RolesDoc::embedded().map_err(|e| format!("角色表解析失败：{e}"))?;
+    refresh_endpoints(&state, &roles)
 }
 
 /// 切换实例的运行引擎。只在用户显式选择时调用，安装流程不会自动切。
@@ -1143,6 +1149,7 @@ fn uninstall_module_impl(
                 .map_err(|e| format!("删除 {} 失败：{e}", path.display()))?;
         }
     }
+    refresh_endpoints(state, supervisor.roles())?;
     Ok(())
 }
 
@@ -1388,6 +1395,7 @@ fn switch_active_impl(
         ));
     }
 
+    refresh_endpoints(state, supervisor.roles())?;
     Ok(vec![
         launcher_core::lifecycle::role_name(instance.role).to_string(),
         next,
@@ -1845,6 +1853,10 @@ pub async fn install_local_package(
             ),
         ),
         Err(error) => state.app_log_line("op", &format!("安装本地包 失败 · {error}")),
+    }
+    if committed.is_ok() {
+        let roles = RolesDoc::embedded().map_err(|e| format!("角色表解析失败：{e}"))?;
+        refresh_endpoints(&state, &roles)?;
     }
     committed
 }
@@ -3854,6 +3866,15 @@ pub fn settings_snapshot(state: State<'_, AppStateV2>) -> SettingsSnapshot {
         child_output: state.child_output(),
         proxy: ProxyConfigView::from(&proxy),
     }
+}
+
+/// 给 Dounai 读取的运行时端点清单。
+///
+/// 返回 Option：文件不存在时说明启动器还没拉起任何实例，Dounai 应保留自己的
+/// 本地设置，而不是把端点清空。清单在写盘前已按 schema 与回环规则校验。
+#[tauri::command]
+pub fn get_runtime_endpoints(state: State<'_, AppStateV2>) -> Result<Option<EndpointsDoc>, String> {
+    load_endpoints(&state.paths)
 }
 
 /// 打开/关闭子进程输出捕获。只影响之后拉起的实例，已在跑的不动——

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use launcher_core::lifecycle::RolesDoc;
+use launcher_core::m2::endpoints::{build_endpoints, EndpointsDoc};
 use launcher_core::m2::installed::Instance;
 use launcher_core::m2::local::{observe_source, require_confirmed};
 use launcher_core::m2::{reserved_env_key, valid_env_key, InstanceSourceKind, M2Error};
@@ -125,6 +126,14 @@ pub fn build_start_request(
         env.insert(key.clone(), expand_placeholders(raw, &pairs));
     }
     env.insert("DOUNAI_PORT".into(), port_text.clone());
+    // 总装层靠端点清单找到上游。路径由启动器持有，前端不自己猜端口。
+    // 只对 shell 注入：数据面模块不需要读别人的端点，避免无谓暴露路径。
+    if instance.role == Role::Shell {
+        env.insert(
+            "DOUNAI_ENDPOINTS_FILE".into(),
+            endpoints_file(&state.paths).to_string_lossy().into_owned(),
+        );
+    }
     prepend_python_path(&mut env, &module_dir);
 
     // 容器实例：命令不交给 native 执行，改用 Dockerfile 的 CMD。
@@ -406,6 +415,54 @@ pub fn write_manifest(module_dir: &std::path::Path, raw: &serde_json::Value) -> 
 /// 包目录统一放在 `instances/<key>/package`，与 venvs/data/logs 隔开。
 pub fn package_dir(paths: &Paths, instance_id: &str) -> PathBuf {
     paths.instance_dir_keyed(instance_id).join("package")
+}
+
+/* ------------------------------------------------------------------ */
+/* 运行时端点清单                                                      */
+/* ------------------------------------------------------------------ */
+
+/// 端点清单落盘路径。与 installed.json 同目录，由启动器独占写。
+pub fn endpoints_file(paths: &Paths) -> PathBuf {
+    paths.state_dir().join("endpoints.json")
+}
+
+/// 按当前实例与 active 槽重建并原子写入端点清单。
+///
+/// 失败不吞：清单一写错，Dounai 会连到旧地址，宁可让操作报错让人看见。
+/// 无实例时不写空清单——Dounai 侧没有清单时保留默认值，比写一份空表更安全。
+pub fn refresh_endpoints(state: &AppStateV2, roles: &RolesDoc) -> Result<(), String> {
+    let instances = all_instances(state);
+    if instances.is_empty() {
+        return Ok(());
+    }
+    let ports = assign_ports(state, roles, &instances);
+    let doc = state.with_installed(|installed| {
+        build_endpoints(installed, roles, &instances, &ports, utc_now())
+    });
+    doc.validate().map_err(|error| format!("端点清单自检失败：{error}"))?;
+    let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| format!("序列化端点清单失败：{e}"))?;
+    launcher_core::state::write_bytes_atomic(&endpoints_file(&state.paths), &bytes)
+        .map_err(|e| format!("写端点清单失败：{e}"))
+}
+
+/// 启动器初始化时的刷新入口：角色表编译期内嵌，尚无需 Supervisor。
+pub fn refresh_endpoints_startup(state: &AppStateV2) -> Result<(), String> {
+    let roles = RolesDoc::embedded().map_err(|e| format!("角色表解析失败：{e}"))?;
+    refresh_endpoints(state, &roles)
+}
+
+/// 读取并校验端点清单。文件不存在时返回 None，调用方据此保留本地设置。
+pub fn load_endpoints(paths: &Paths) -> Result<Option<EndpointsDoc>, String> {
+    let path = endpoints_file(paths);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("读取端点清单失败：{e}"))?;
+    let doc: EndpointsDoc =
+        serde_json::from_str(&text).map_err(|e| format!("端点清单不是合法 JSON：{e}"))?;
+    doc.validate().map_err(|error| format!("端点清单校验失败：{error}"))?;
+    Ok(Some(doc))
 }
 
 #[cfg(test)]
