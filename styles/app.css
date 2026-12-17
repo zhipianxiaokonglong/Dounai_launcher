@@ -55,6 +55,8 @@
   --role-llm-soft: rgba(167, 139, 250, 0.14);
   --role-output: #2dd4bf;
   --role-output-soft: rgba(45, 212, 191, 0.14);
+  --role-dex: #f59e0b;
+  --role-dex-soft: rgba(245, 158, 11, 0.14);
   --role-shell: #9aa8bd;
   --role-shell-soft: rgba(154, 168, 189, 0.14);
   --role-aux: #94a3b8;
@@ -113,6 +115,8 @@
   --role-llm-soft: rgba(124, 58, 237, 0.1);
   --role-output: #0f766e;
   --role-output-soft: rgba(15, 118, 110, 0.1);
+  --role-dex: #b45309;
+  --role-dex-soft: rgba(180, 83, 9, 0.1);
   --role-shell: #475569;
   --role-shell-soft: rgba(71, 85, 105, 0.1);
   --role-aux: #64748b;
@@ -2494,6 +2498,11 @@ select.input:focus-visible {
 .role[data-role="output"] {
   color: var(--role-output);
   background: var(--role-output-soft);
+}
+
+.role[data-role="dexkit"] {
+  color: var(--role-dex);
+  background: var(--role-dex-soft);
 }
 
 .role[data-role="shell"] {

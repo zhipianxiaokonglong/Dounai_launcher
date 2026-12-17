@@ -90,6 +90,20 @@ describe("filterEntries", () => {
     expect(picked.map((e) => e.module_id)).toEqual(["dounai/model"]);
   });
 
+  it("DexKit 归入工具层筛选，不再落进普通旁路", () => {
+    const dexkit = entry({
+      entry_key: "official:dounai/dexkit:stable:0.1.0",
+      module_id: "dounai/dexkit",
+      name: "电脑操作 · DexKit",
+      role: "auxiliary",
+    });
+    const withDexkit = [...ENTRIES, dexkit];
+    expect(filterEntries(withDexkit, { ...all, role: "dexkit" }).map((e) => e.module_id)).toEqual([
+      "dounai/dexkit",
+    ]);
+    expect(filterEntries(withDexkit, { ...all, role: "auxiliary" })).toEqual([]);
+  });
+
   it("按关键词过滤名称、模块 ID、变体与来源名", () => {
     expect(filterEntries(ENTRIES, { ...all, query: "模型" })).toHaveLength(1);
     expect(filterEntries(ENTRIES, { ...all, query: "dounai/input" })).toHaveLength(4);
@@ -165,6 +179,35 @@ describe("groupModules", () => {
   it("模块之间按角色顺序排：输入模块在模型模块之前", () => {
     const groups = groupModules(ENTRIES);
     expect(groups.map((g) => g.moduleId)).toEqual(["dounai/input", "dounai/model"]);
+  });
+
+  it("DexKit 展示层级是工具层，排序在输出之后、总装之前", () => {
+    const groups = groupModules([
+      entry({
+        entry_key: "official:dounai/dounai-ui:stable:0.3.1",
+        module_id: "dounai/dounai-ui",
+        role: "shell",
+        name: "总装",
+      }),
+      entry({
+        entry_key: "official:dounai/dexkit:stable:0.1.0",
+        module_id: "dounai/dexkit",
+        role: "auxiliary",
+        name: "DexKit",
+      }),
+      entry({
+        entry_key: "official:dounai/moodvoice:stable:1.0.2",
+        module_id: "dounai/moodvoice",
+        role: "output",
+        name: "输出",
+      }),
+    ]);
+    expect(groups.map((g) => g.moduleId)).toEqual([
+      "dounai/moodvoice",
+      "dounai/dexkit",
+      "dounai/dounai-ui",
+    ]);
+    expect(groups.find((g) => g.moduleId === "dounai/dexkit")?.role).toBe("dexkit");
   });
 
   it("空列表返回空分组", () => {

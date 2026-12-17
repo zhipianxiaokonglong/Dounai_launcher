@@ -22,7 +22,7 @@
 | 信任根是用户确认的签名公钥 | 不设官方维护的审核名单，不需要长期运营的审核角色。下载源只负责传输，不承担授权语义。 |
 | 安装包 `installMode: both`，并行交付便携 exe | 安装时可选当前用户或整机。`both` 必定索要 UAC，已接受；M5 必须实测并把行为写进 README 与安装说明。 |
 | 本版不做能力沙箱 | `permissions` 在 v2 仍只作声明。启动器提供来源、完整性、契约兼容可验证与进程隔离，不提供权限限制。 |
-| 角色是五值封闭枚举，编译期内嵌 | 远端动态新增角色等于绕过契约自检。未知 `role` 硬拒，不降级成 `auxiliary`。新增数据面角色需要同时改组装层的端口、事件转发与解析代码，本版不做。 |
+| 角色是五值封闭枚举，编译期内嵌 | 远端动态新增角色等于绕过契约自检。未知 `role` 硬拒，不降级成 `auxiliary`。新增数据面角色需要同时改组装层的端口、事件转发与解析代码，本版不做。DexKit 仍以 `auxiliary` / `tooling` 登记，不扩枚举；启动器仅在展示、默认链路与端口/健康探测上把它当作第四个上游（工具层）。 |
 | 官方不保留短名 | 所有 `module_id` 用 `namespace/name`。namespace 只是命名，“官方”标签只由内置 K1 指纹验通授予。 |
 | 旧版保留数量用户可配，默认 3 | pinned 实例不计配额。`data_dir` 永不自动删除。清理只在新版成功激活后执行。 |
 | K1、K5 与打包分发由发布方承担 | 两把密钥生成、catalog 签名与上传都在启动器仓内完成。模块包托管在 SourceForge 的 `dounai-releases` 项目。“官方”指发布通道，不表示五个上游作者背书。 |
@@ -344,7 +344,7 @@ M3 已按 role 拓扑启动、Job Object 托管与异步探测重写生命周期
 | 无 Job Object，靠 `taskkill` 兜底 | Job Object 的 kill-on-close 加 `CREATE_NO_WINDOW`，优雅退出超时再 kill |
 | 不记子进程 stdout | 启动器事件默认落盘并按大小轮转；子进程输出由设置页/日志页的开关显式打开（`state/diagnostics.json`，环境变量可临时覆盖） |
 
-**端点清单（`state/endpoints.json`）**：启动器是上游端点的唯一写入方，总装层 Dounai 只读。清单形状为 `{ schema_version: 1, generated_at, endpoints }`，`endpoints` 只允许 `input` / `llm` / `output` / `dexkit` 四个键，值是 `http://127.0.0.1:<port>/`（末尾带斜杠的服务根）。`input` / `llm` / `output` 取各自 active 实例的规范端口（槽位为空时不写该项，让总装层保留默认值）；`dexkit` 取 `module_id` 末段为 `dexkit` 的 auxiliary 实例按整张实例表分到的备用端口——同时识别官方 `dounai/dexkit` 与本地目录 `local/dexkit`，多个 DexKit 实例按 `instance_id` 字典序取第一个；辅助角色不设 active 槽，所以这些实例一律从 18101 起。端点只按实例表计算，不看进程是否在跑。启动器在启动时、安装/卸载、登记/解除本地目录、切换 active 与每次启动实例前刷新清单；启动与空槽补位阶段的写入失败只记日志，其余操作命令的刷新失败向调用方报错。启动 shell 实例时把清单路径通过环境变量 `DOUNAI_ENDPOINTS_FILE` 注入子进程，其余角色不注入。
+**端点清单（`state/endpoints.json`）**：启动器是上游端点的唯一写入方，总装层 Dounai 只读。清单形状为 `{ schema_version: 1, generated_at, endpoints }`，`endpoints` 只允许 `input` / `llm` / `output` / `dexkit` 四个键，值是 `http://127.0.0.1:<port>/`（末尾带斜杠的服务根）。`input` / `llm` / `output` 取各自 active 实例的规范端口（槽位为空时不写该项，让总装层保留默认值）；`dexkit` 取 `module_id` 末段为 `dexkit` 的 auxiliary 实例分到的端口——同时识别官方 `dounai/dexkit` 与本地目录 `local/dexkit`；DexKit 是第四个上游，多个 DexKit 实例按 `instance_id` 字典序取首个占规范端口 8104，其余实例与其他 auxiliary 仍从 18101 起分配备用端口。启动 DexKit 时按 `http://127.0.0.1:<port>/v1/health` 做健康探测，视图里首个 DexKit 显示为“当前实例”。展示与默认链路按 输入 → 模型 → 输出 → DexKit（工具层）→ 总装 → 其他旁路 排列；端点只按实例表计算，不看进程是否在跑。启动器在启动时、安装/卸载、登记/解除本地目录、切换 active 与每次启动实例前刷新清单；启动与空槽补位阶段的写入失败只记日志，其余操作命令的刷新失败向调用方报错。启动 shell 实例时把清单路径通过环境变量 `DOUNAI_ENDPOINTS_FILE` 注入子进程，其余角色不注入。
 
 第三方模块、目录实例与官方模块走同一状态机。卸载先检查实例是否运行，运行中直接拒绝；`remove_files` 时清掉 zip 实例的包目录、venv 与日志，dir 实例的源码目录永不删除，`data_dir` 不自动清理。凡写 venv 与删目录的路径共用同一把实例级互斥锁，同一实例的并发准备不会互相删除 `.staging`。目录实例启动前调 `observe_source` 与 `require_confirmed`，源码变更未确认时不自启。
 

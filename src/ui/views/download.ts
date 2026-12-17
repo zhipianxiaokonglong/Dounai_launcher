@@ -20,7 +20,6 @@ import {
   setSourceEnabled,
   type CatalogEntry,
   type CatalogResponse,
-  type Role,
   type SourcesView,
   type SourcePreview,
   type SourceStatusView,
@@ -34,7 +33,7 @@ import {
   toast,
 } from "../dom.js";
 import { describeError, refreshViews } from "../store.js";
-import { ROLE_ORDER, ROLE_TITLE } from "../roles.js";
+import { ROLE_ORDER, ROLE_TITLE, layerOf, type Layer } from "../roles.js";
 import type { ViewSlots } from "./modules.js";
 
 /** 视图级状态：切页不卸载模块，筛选条件与上次结果都留着。 */
@@ -66,7 +65,8 @@ export interface ModuleVariantGroup {
 export interface ModuleGroup {
   moduleId: string;
   name: string;
-  role: Role;
+  /** 展示层级：DexKit 归入工具层，其余沿用契约 role。 */
+  role: Layer;
   variants: ModuleVariantGroup[];
 }
 
@@ -78,7 +78,7 @@ export function filterEntries(
   const q = filter.query.trim().toLowerCase();
   return entries.filter((entry) => {
     if (filter.sourceId !== "all" && entry.source_id !== filter.sourceId) return false;
-    if (filter.role !== "all" && entry.role !== filter.role) return false;
+    if (filter.role !== "all" && layerOf(entry.role, entry.module_id) !== filter.role) return false;
     if (filter.onlyAvailable && entry.installed_state !== "available") return false;
     if (!q) return true;
     return `${entry.name} ${entry.module_id} ${entry.variant} ${entry.source_name}`
@@ -116,7 +116,7 @@ export function groupModules(entries: CatalogEntry[]): ModuleGroup[] {
       group = {
         moduleId: entry.module_id,
         name: entry.name || entry.module_id,
-        role: entry.role,
+        role: layerOf(entry.role, entry.module_id),
         variants: [],
       };
       modules.set(entry.module_id, group);

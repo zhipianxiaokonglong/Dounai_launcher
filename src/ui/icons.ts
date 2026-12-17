@@ -5,8 +5,7 @@
  * SVG 只依赖 stroke 与 currentColor，跟着文字颜色走，缩放也不糊。
  */
 
-import { ROLE_ICON } from "./roles.js";
-import type { Role } from "../bridge.js";
+import { ROLE_ICON, type Layer } from "./roles.js";
 
 const PATHS: Record<string, string> = {
   brand: '<path d="M12 3l9 9-9 9-9-9z"/>',
@@ -38,7 +37,7 @@ export function icon(name: string, size = 14): string {
  * 角色图形。放在这里而不是各页各写一份：模块页的卡片图标与分组徽标
  * 必须与概览的链路节点是同一种图形，否则同一层在两页看起来是两样东西。
  */
-export function roleIcon(role: Role, size = 14): string {
+export function roleIcon(role: Layer, size = 14): string {
   const paths = ROLE_ICON[role] ?? ROLE_ICON.auxiliary;
   return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${paths}</svg>`;
 }

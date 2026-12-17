@@ -19,7 +19,6 @@ import {
   prepareInstanceEnv,
   type InstanceRuntimeView,
   type InstanceUsage,
-  type Role,
 } from "../../bridge.js";
 import {
   bindActions,
@@ -49,12 +48,13 @@ import {
   type EnvJob,
 } from "../store.js";
 import {
-  DATA_PLANE,
   ROLE_DESC,
   ROLE_HINT,
   ROLE_ORDER,
   ROLE_TAG,
-  ROLE_TITLE,
+  layerOf,
+  layerTitle,
+  type Layer,
 } from "../roles.js";
 
 
@@ -129,13 +129,14 @@ function renderBody(body: HTMLElement): void {
   body.appendChild(buildToolbar());
 
   const visible = filteredViews();
-  const grouped = new Map<Role, Map<string, InstanceRuntimeView[]>>();
+  const grouped = new Map<Layer, Map<string, InstanceRuntimeView[]>>();
   for (const view of visible) {
-    const byModule = grouped.get(view.instance.role) ?? new Map<string, InstanceRuntimeView[]>();
+    const layer = layerOf(view.instance.role, view.instance.module_id);
+    const byModule = grouped.get(layer) ?? new Map<string, InstanceRuntimeView[]>();
     const list = byModule.get(view.instance.module_id) ?? [];
     list.push(view);
     byModule.set(view.instance.module_id, list);
-    grouped.set(view.instance.role, byModule);
+    grouped.set(layer, byModule);
   }
 
   if (grouped.size === 0) {
@@ -174,7 +175,7 @@ function renderBody(body: HTMLElement): void {
     if (activeInstance) statParts.push(`当前实例 = ${activeInstance.instance.instance_id}`);
 
     const group = document.createElement("section");
-    const title = DATA_PLANE.includes(role) ? `${ROLE_TITLE[role]}层` : ROLE_TITLE[role];
+    const title = layerTitle(role);
     group.innerHTML = `
       <div class="mgrp">
         <span class="role" data-role="${esc(role)}"><i></i>${esc(ROLE_TAG[role])}</span>
@@ -248,7 +249,9 @@ function buildCard(moduleId: string, views: InstanceRuntimeView[]): HTMLElement 
   const card = document.createElement("article");
   card.className = "mcard";
 
-  const role = views[0]?.instance.role ?? "auxiliary";
+  const role: Layer = views[0]
+    ? layerOf(views[0].instance.role, views[0].instance.module_id)
+    : "auxiliary";
   card.dataset.role = role;
   card.style.setProperty("--role", `var(--role-${roleKey(role)})`);
   card.style.setProperty("--role-soft", `var(--role-${roleKey(role)}-soft)`);
@@ -330,9 +333,11 @@ function installedAgo(installedAt: string): string {
   return `已装 ${Math.floor(hours / 24)} 天`;
 }
 
-/** CSS 里的角色令牌后缀：auxiliary 的变量名短一截。 */
-function roleKey(role: Role): string {
-  return role === "auxiliary" ? "aux" : role;
+/** CSS 里的角色令牌后缀：auxiliary / dexkit 的变量名更短。 */
+function roleKey(role: Layer): string {
+  if (role === "auxiliary") return "aux";
+  if (role === "dexkit") return "dex";
+  return role;
 }
 
 /** 卡片级状态：优先级 running > starting > failed > stopped。 */
@@ -378,7 +383,7 @@ function instancePhaseChip(view: InstanceRuntimeView): string {
   return '<span class="chip chip--stop">未运行</span>';
 }
 
-function viewDescription(view: InstanceRuntimeView | undefined, role: Role): string {
+function viewDescription(view: InstanceRuntimeView | undefined, role: Layer): string {
   if (!view) return ROLE_DESC[role];
   if (view.instance.note) return view.instance.note;
   return ROLE_DESC[role];

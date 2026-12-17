@@ -64,7 +64,7 @@ pub struct StartRequest {
     pub spec: SpawnSpec,
     /// Some 表示容器实例；此时 `spec` 仅作占位，不用于 spawn。
     pub container: Option<ContainerLaunch>,
-    /// shell 与 auxiliary 为 None，不设健康门禁。
+    /// shell 与非 DexKit auxiliary 为 None，不设健康门禁；DexKit 按 /v1/health 探测。
     pub health_url: Option<String>,
     pub contract_url: Option<String>,
     /// 单次 HTTP 请求的超时。

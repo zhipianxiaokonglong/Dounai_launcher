@@ -1,6 +1,7 @@
 //! 运行时端点清单：启动器把实例端口映射成 Dounai 可直接使用的 HTTP 地址。
 //!
-//! 数据面三层取 active 实例的规范端口，DexKit 取 auxiliary 实例的动态端口。
+//! 数据面三层取 active 实例的规范端口；DexKit 作为第四个上游取
+//! `dounai/dexkit` 或 `local/dexkit` 首选 auxiliary 实例的端口（规范保留 8104）。
 //! 本模块只做纯构建与校验，不读写文件、不发起请求；落盘与注入由桌面壳负责。
 //!
 //! 为什么需要它：Dounai 侧端点写死在 8101-8104，而启动器给非 active 实例与
@@ -21,6 +22,9 @@ pub const ENDPOINTS_SCHEMA_VERSION: u8 = 1;
 /// 两者都通过 [`is_dexkit_module`] 匹配；不按 auxiliary_kind 猜测，避免把别的旁路模块当成 DexKit。
 pub const DEXKIT_MODULE_ID: &str = "dounai/dexkit";
 pub const DEXKIT_KEY: &str = "dexkit";
+/// 第四个上游 DexKit 的规范端口，与 Dounai 客户端默认地址一致。
+/// 多个 DexKit 实例时由 `instance_id` 字典序首个实例占用，其余退到备用端口段。
+pub const DEXKIT_CANONICAL_PORT: u16 = 8104;
 
 /// DexKit 的 module_id 判定：取 namespace 后的末段，忽略大小写等于 `dexkit`。
 /// 兼容官方包 `dounai/dexkit`、本地目录 `local/dexkit` 及未来的第三方 namespace。

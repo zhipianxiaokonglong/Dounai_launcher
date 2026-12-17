@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use launcher_core::lifecycle::RolesDoc;
-use launcher_core::m2::endpoints::{build_endpoints, EndpointsDoc};
+use launcher_core::m2::endpoints::{
+    build_endpoints, is_dexkit_module, EndpointsDoc, DEXKIT_CANONICAL_PORT,
+};
 use launcher_core::m2::installed::Instance;
 use launcher_core::m2::local::{observe_source, require_confirmed};
 use launcher_core::m2::{reserved_env_key, valid_env_key, InstanceSourceKind, M2Error};
@@ -175,7 +177,8 @@ pub fn build_start_request(
 
     let health_url = roles
         .health(instance.role)
-        .map(|h| format!("http://127.0.0.1:{port}{}", h.path));
+        .map(|h| format!("http://127.0.0.1:{port}{}", h.path))
+        .or_else(|| dexkit_health_url(instance, port));
     let contract_url = roles
         .contract_probe(instance.role)
         .map(|p| format!("http://127.0.0.1:{port}{}", p.path));
@@ -336,7 +339,8 @@ pub fn all_instances(state: &AppStateV2) -> Vec<Instance> {
     state.with_installed(|s| s.instances.values().cloned().collect())
 }
 
-/// active 实例用规范端口；其余按字典序分配备用端口段。
+/// active 实例用规范端口；DexKit 的字典序首个实例占第四个上游的规范端口
+/// 8104；其余实例按字典序分配备用端口段。
 pub fn assign_ports(
     state: &AppStateV2,
     roles: &RolesDoc,
@@ -357,6 +361,20 @@ pub fn assign_ports(
         }
         out.insert(instance.instance_id.clone(), port);
     }
+    // DexKit 是第四个上游：规范端口 8104 分给字典序首个 DexKit 实例，
+    // 与端点清单的选取口径一致；普通 auxiliary 仍从 18101 起分配。
+    let mut dexkit_ids: Vec<&str> = instances
+        .iter()
+        .filter(|i| i.role == Role::Auxiliary && is_dexkit_module(&i.module_id))
+        .map(|i| i.instance_id.as_str())
+        .collect();
+    dexkit_ids.sort_unstable();
+    if let Some(primary) = dexkit_ids.first() {
+        if !used.contains(&DEXKIT_CANONICAL_PORT) {
+            used.push(DEXKIT_CANONICAL_PORT);
+            out.insert((*primary).to_string(), Some(DEXKIT_CANONICAL_PORT));
+        }
+    }
     let mut next_index = 0u16;
     for instance in instances {
         if out.get(&instance.instance_id).and_then(|p| *p).is_some()
@@ -376,7 +394,11 @@ pub fn assign_ports(
     out
 }
 
-/// 启动集合按 role 拓扑序，拓扑内按 instance_id 稳定排序。
+/// 启动集合按「四个上游 + 总装」分层排序：
+/// 输入 → 模型 → 输出 → DexKit → 总装 → 其他旁路；同层按 instance_id 稳定排序。
+///
+/// 先用 role 拓扑校验角色依赖合法，再按层级归位。auxiliary 没有依赖，
+/// 纯拓扑会把它排在模型之前；DexKit 作为第四个上游固定落在输出之后、总装之前。
 pub fn ordered_instances(
     roles: &RolesDoc,
     instances: Vec<Instance>,
@@ -384,19 +406,33 @@ pub fn ordered_instances(
     let mut wanted: Vec<Role> = instances.iter().map(|i| i.role).collect();
     wanted.sort_by_key(|r| format!("{:?}", r));
     wanted.dedup_by_key(|r| *r);
-    let order = launcher_core::lifecycle::startup_order(roles, &wanted)
+    let _order = launcher_core::lifecycle::startup_order(roles, &wanted)
         .map_err(|e| format!("roles 拓扑排序失败：{e}"))?;
-    let mut out = Vec::new();
-    for role in order {
-        let mut group: Vec<Instance> = instances
-            .iter()
-            .filter(|i| i.role == role)
-            .cloned()
-            .collect();
-        group.sort_by(|a, b| a.instance_id.cmp(&b.instance_id));
-        out.extend(group);
-    }
+    let mut out: Vec<Instance> = instances;
+    out.sort_by(|a, b| {
+        launcher_layer_rank(a)
+            .cmp(&launcher_layer_rank(b))
+            .then_with(|| a.instance_id.cmp(&b.instance_id))
+    });
     Ok(out)
+}
+
+/// 启动与默认链路的展示层级：四个上游依次在前，总装随后，其他旁路最后。
+fn launcher_layer_rank(instance: &Instance) -> u8 {
+    match instance.role {
+        Role::Input => 0,
+        Role::Llm => 1,
+        Role::Output => 2,
+        Role::Auxiliary if is_dexkit_module(&instance.module_id) => 3,
+        Role::Shell => 4,
+        Role::Auxiliary => 5,
+    }
+}
+
+/// DexKit 虽然在契约里仍是辅助角色，但启动器按第四个上游探测 `/v1/health`。
+fn dexkit_health_url(instance: &Instance, port: u16) -> Option<String> {
+    (instance.role == Role::Auxiliary && is_dexkit_module(&instance.module_id))
+        .then(|| format!("http://127.0.0.1:{port}/v1/health"))
 }
 
 /// 安装后把包内 manifest 原文写回包目录：`install_package` 只写 files，
@@ -632,18 +668,16 @@ mod tests {
     }
 
     /// 端点清单是给 Dounai 的跨仓契约：schema_version=1、generated_at 合法、
-    /// 键只用 input/llm/output/dexkit；active 取规范端口，DexKit 取 auxiliary
-    /// 实例按整张实例表分配到的备用端口——不是随便哪个 auxiliary。
+    /// 键只用 input/llm/output/dexkit；active 取规范端口，DexKit 作为第四个上游
+    /// 取保留端口 8104，其他 auxiliary 仍从 18101 起分配备用端口。
     #[test]
-    fn endpoints_manifest_lists_active_roles_and_dexkit_standby_port() {
+    fn endpoints_manifest_lists_active_roles_and_dexkit_canonical_port() {
         let (_dir, state) = state();
         let roles = launcher_core::lifecycle::embedded_roles().unwrap();
         let input = demo_instance("local/dounai-input@local", Role::Input);
         let llm = demo_instance("local/omninexus@local", Role::Llm);
         let output = demo_instance("local/moodvoice@local", Role::Output);
         let shell = named_instance("local/dounai-ui@local", "local/dounai-ui", Role::Shell);
-        // 备用端口按 instance_id 字典序分配：`local/aux-notes@local` 在 DexKit
-        // 之前拿 18101，DexKit 拿 18102。端点必须取 DexKit 自己的端口。
         let notes = named_instance("local/aux-notes@local", "local/aux-notes", Role::Auxiliary);
         let dexkit = named_instance("local/dexkit@local", "local/dexkit", Role::Auxiliary);
         install_all(
@@ -663,7 +697,7 @@ mod tests {
         assert_eq!(doc.url("input"), Some("http://127.0.0.1:8101/"));
         assert_eq!(doc.url("llm"), Some("http://127.0.0.1:8102/"));
         assert_eq!(doc.url("output"), Some("http://127.0.0.1:8103/"));
-        assert_eq!(doc.url("dexkit"), Some("http://127.0.0.1:18102/"));
+        assert_eq!(doc.url("dexkit"), Some("http://127.0.0.1:8104/"));
         assert!(
             doc.endpoints
                 .keys()
@@ -673,33 +707,92 @@ mod tests {
         );
     }
 
-    /// 槽位空的角色不写；DexKit 端口随整张实例表的备用端口分配变化。
+    /// DexKit 占第四个上游的规范端口 8104；多个实例时字典序首个占 8104，
+    /// 其余退到备用端口段，卸载首个后端点重写到接替者。
     #[test]
     fn endpoints_follow_port_assignment() {
         let (_dir, state) = state();
         let roles = launcher_core::lifecycle::embedded_roles().unwrap();
         let llm_a = named_instance("dounai/omninexus@stable", "dounai/omninexus", Role::Llm);
         let llm_b = named_instance("dounai/omninexus@dev", "dounai/omninexus", Role::Llm);
-        let dexkit = named_instance("local/dexkit@local", "local/dexkit", Role::Auxiliary);
-        install_all(&state, &[&llm_a, &llm_b, &dexkit], &[("llm", &llm_a)]);
+        let dex_a = named_instance("local/dexkit@a", "local/dexkit", Role::Auxiliary);
+        let dex_b = named_instance("local/dexkit@b", "local/dexkit", Role::Auxiliary);
+        install_all(
+            &state,
+            &[&llm_a, &llm_b, &dex_a, &dex_b],
+            &[("llm", &llm_a)],
+        );
 
-        // active 的 llm 占 8102；非 active 的 @dev 先拿 18101，DexKit 拿 18102。
+        let all = all_instances(&state);
+        let ports = assign_ports(&state, &roles, &all);
+        assert_eq!(ports.get("dounai/omninexus@stable"), Some(&Some(8102)));
+        assert_eq!(ports.get("dounai/omninexus@dev"), Some(&Some(18101)));
+        assert_eq!(ports.get("local/dexkit@a"), Some(&Some(8104)));
+        assert_eq!(ports.get("local/dexkit@b"), Some(&Some(18102)));
+
         refresh_endpoints(&state, &roles).unwrap();
         let doc = load_endpoints(&state.paths).unwrap().unwrap();
         assert_eq!(doc.url("llm"), Some("http://127.0.0.1:8102/"));
-        assert_eq!(doc.url("dexkit"), Some("http://127.0.0.1:18102/"));
+        assert_eq!(doc.url("dexkit"), Some("http://127.0.0.1:8104/"));
         assert!(doc.url("input").is_none());
         assert!(doc.url("output").is_none());
 
-        // 卸载退居备用段的 @dev 后只剩 DexKit 一个非 active 实例，它前移到
-        // 18101：清单必须跟着重写。
-        state.remove_instance(&llm_b.instance_id).unwrap();
-        // 卸载后 active 槽会补位到剩下的 @stable（与 fill_vacant_active 一致）。
-        install_all(&state, &[], &[("llm", &llm_a)]);
+        // 卸载字典序靠前的 DexKit 后，@b 接替 8104，清单必须跟着重写。
+        state.remove_instance("local/dexkit@a").unwrap();
         refresh_endpoints(&state, &roles).unwrap();
         let doc = load_endpoints(&state.paths).unwrap().unwrap();
-        assert_eq!(doc.url("llm"), Some("http://127.0.0.1:8102/"));
-        assert_eq!(doc.url("dexkit"), Some("http://127.0.0.1:18101/"));
+        assert_eq!(doc.url("dexkit"), Some("http://127.0.0.1:8104/"));
+    }
+
+    /// 默认链路按四个上游 + 总装的层级排序：DexKit 在输出之后、总装之前，
+    /// 其他旁路排在总装之后；普通 auxiliary 不抢 DexKit 的规范端口。
+    #[test]
+    fn dexkit_is_fourth_upstream_in_port_assignment_and_chain_order() {
+        let (_dir, state) = state();
+        let roles = launcher_core::lifecycle::embedded_roles().unwrap();
+        let input = demo_instance("local/dounai-input@local", Role::Input);
+        let llm = demo_instance("local/omninexus@local", Role::Llm);
+        let output = demo_instance("local/moodvoice@local", Role::Output);
+        let shell = named_instance("local/dounai-ui@local", "local/dounai-ui", Role::Shell);
+        let notes = named_instance("local/aux-notes@local", "local/aux-notes", Role::Auxiliary);
+        let dexkit = named_instance("local/dexkit@local", "local/dexkit", Role::Auxiliary);
+        install_all(
+            &state,
+            &[&shell, &notes, &dexkit, &output, &llm, &input],
+            &[("input", &input), ("llm", &llm), ("output", &output)],
+        );
+
+        let all = all_instances(&state);
+        let ports = assign_ports(&state, &roles, &all);
+        assert_eq!(ports.get("local/dexkit@local"), Some(&Some(8104)));
+        assert_eq!(ports.get("local/aux-notes@local"), Some(&Some(18101)));
+        assert_eq!(ports.get("local/dounai-ui@local"), Some(&None));
+
+        let ordered = ordered_instances(&roles, all).unwrap();
+        let ids: Vec<&str> = ordered.iter().map(|i| i.instance_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "local/dounai-input@local",
+                "local/omninexus@local",
+                "local/moodvoice@local",
+                "local/dexkit@local",
+                "local/dounai-ui@local",
+                "local/aux-notes@local",
+            ]
+        );
+    }
+
+    /// DexKit 的健康探测路径是 `/v1/health`；其他 auxiliary 仍不探测。
+    #[test]
+    fn dexkit_health_probe_uses_v1_health() {
+        let dexkit = named_instance("local/dexkit@local", "local/dexkit", Role::Auxiliary);
+        let notes = named_instance("local/aux-notes@local", "local/aux-notes", Role::Auxiliary);
+        assert_eq!(
+            dexkit_health_url(&dexkit, 8104).as_deref(),
+            Some("http://127.0.0.1:8104/v1/health")
+        );
+        assert!(dexkit_health_url(&notes, 18101).is_none());
     }
 
     /// 只有 shell 子进程拿到 DOUNAI_ENDPOINTS_FILE，且指向 state/endpoints.json。

@@ -7,10 +7,17 @@
  * `installed_at` 与本次环境自检时间排序。没有读数就写「—」，不填 0。
  */
 
-import { isDesktop, type InstanceRuntimeView, type Role } from "../../bridge.js";
+import { isDesktop, type InstanceRuntimeView } from "../../bridge.js";
 import { bindActions, clear, esc, toast } from "../dom.js";
 import { icon } from "../icons.js";
-import { DATA_PLANE, ROLE_ORDER, ROLE_TAG, ROLE_TITLE } from "../roles.js";
+import {
+  ROLE_ORDER,
+  ROLE_TAG,
+  UPSTREAM_LAYERS,
+  layerOf,
+  layerTitle,
+  type Layer,
+} from "../roles.js";
 import { sparklineSvg } from "../spark.js";
 import {
   describeError,
@@ -41,9 +48,11 @@ export function renderHome(slots: HomeSlots): void {
   renderBody(slots.body);
 }
 
-/** CSS 里的角色令牌后缀：auxiliary 的变量名短一截。 */
-function roleKey(role: Role): string {
-  return role === "auxiliary" ? "aux" : role;
+/** CSS 里的角色令牌后缀：auxiliary / dexkit 的变量名更短。 */
+function roleKey(role: Layer): string {
+  if (role === "auxiliary") return "aux";
+  if (role === "dexkit") return "dex";
+  return role;
 }
 
 /* ------------------------------------------------------------------ */
@@ -152,7 +161,7 @@ function heroLine(total: number): string {
   if (total === 0) {
     return "到「下载」从已信任的源装签名包，或用「导入本地」装离线 .zip。装好后这里会画出整条链路。";
   }
-  return "一键启动按默认链路把输入、模型、输出与总装一次提交，不等待前一步就绪；能否起来看各节点的状态点。";
+  return "一键启动按默认链路把输入、模型、输出、工具与总装一次提交，不等待前一步就绪；能否起来看各节点的状态点。";
 }
 
 function heroActions(total: number): string {
@@ -191,8 +200,10 @@ function heroFacts(): string {
 function pipelineHtml(): string {
   const nodes: string[] = [];
   for (const role of ROLE_ORDER) {
-    const views = store.views.filter((view) => view.instance.role === role);
-    if (views.length === 0 && !DATA_PLANE.includes(role)) continue;
+    const views = store.views.filter(
+      (view) => layerOf(view.instance.role, view.instance.module_id) === role,
+    );
+    if (views.length === 0 && !UPSTREAM_LAYERS.includes(role)) continue;
     if (nodes.length > 0) nodes.push(`<div class="link" aria-hidden="true">${icon("chevron", 14)}</div>`);
     nodes.push(views.length === 0 ? missNodeHtml(role) : nodeHtml(role, views));
   }
@@ -209,7 +220,7 @@ function pipelineHtml(): string {
   `;
 }
 
-function nodeHtml(role: Role, views: InstanceRuntimeView[]): string {
+function nodeHtml(role: Layer, views: InstanceRuntimeView[]): string {
   const first = views[0];
   if (!first) return missNodeHtml(role);
   const counter = views.find((view) => isRunning(view)) ?? views.find((view) => view.active) ?? first;
@@ -242,16 +253,16 @@ function nodeHtml(role: Role, views: InstanceRuntimeView[]): string {
   `;
 }
 
-function missNodeHtml(role: Role): string {
+function missNodeHtml(role: Layer): string {
   return `
-    <button class="node node--miss" type="button" data-act="goto-download" title="到下载中心找 ${esc(
-      ROLE_TITLE[role],
-    )}层的模块">
+    <button class="node node--miss" type="button" data-act="goto-download" title="到下载中心找${esc(
+      layerTitle(role),
+    )}的模块">
       <span class="node-top">
         <span class="role" data-role="${esc(role)}"><i></i>${esc(ROLE_TAG[role])}</span>
         <span class="chip chip--warn">未安装</span>
       </span>
-      <span class="node-name">缺${esc(ROLE_TITLE[role])}层</span>
+      <span class="node-name">缺${esc(layerTitle(role))}</span>
       <span class="node-meta">这一层没有可启动的实例</span>
     </button>
   `;
@@ -314,7 +325,7 @@ function resRowsHtml(rows: InstanceRuntimeView[] = orderedViews()): string {
         ? "外部启动的进程不在 Job 内，启动器不采样"
         : "没有读数：首轮没有差分基准，或这个进程读不到";
       return `
-        <div class="res-row ${isRunning(view) ? "" : "is-idle"}" data-res-row="${esc(view.instance.instance_id)}" style="--role: var(--role-${roleKey(view.instance.role)})">
+        <div class="res-row ${isRunning(view) ? "" : "is-idle"}" data-res-row="${esc(view.instance.instance_id)}" style="--role: var(--role-${roleKey(layerOf(view.instance.role, view.instance.module_id))})">
           <span class="res-name">
             <span class="dot"></span>
             <b>${esc(moduleName(view.instance.module_id))}</b>
@@ -516,12 +527,12 @@ function clock(at: number): string {
 /* 排序与事件                                                          */
 /* ------------------------------------------------------------------ */
 
-/** 资源表按角色分层，同层按 module_id：与模块页的阅读顺序一致。 */
+/** 资源表按层级排列，同层按 module_id：与模块页的阅读顺序一致。 */
 function orderedViews(): InstanceRuntimeView[] {
   const rank = new Map(ROLE_ORDER.map((role, index) => [role, index]));
   return [...store.views].sort((a, b) => {
-    const ra = rank.get(a.instance.role) ?? ROLE_ORDER.length;
-    const rb = rank.get(b.instance.role) ?? ROLE_ORDER.length;
+    const ra = rank.get(layerOf(a.instance.role, a.instance.module_id)) ?? ROLE_ORDER.length;
+    const rb = rank.get(layerOf(b.instance.role, b.instance.module_id)) ?? ROLE_ORDER.length;
     if (ra !== rb) return ra - rb;
     return a.instance.module_id.localeCompare(b.instance.module_id);
   });

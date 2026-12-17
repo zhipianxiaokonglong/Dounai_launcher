@@ -48,7 +48,7 @@ use launcher_core::m2::adapters::RemoteCatalogAdapter;
 use launcher_core::m2::catalog::{
     check_update_allowed, select_catalog_entry, version_key, CatalogEntry,
 };
-use launcher_core::m2::endpoints::EndpointsDoc;
+use launcher_core::m2::endpoints::{is_dexkit_module, EndpointsDoc};
 use launcher_core::m2::installed::Instance;
 use launcher_core::m2::local::{observe_source, validate_local_dir};
 use launcher_core::m2::manifest::PackageManifest;
@@ -1024,19 +1024,28 @@ fn compose_instance_views(
     env_facts: &EnvFacts,
     briefs: &std::collections::BTreeMap<String, ManifestBrief>,
 ) -> Vec<InstanceRuntimeView> {
+    // DexKit 没有 active 槽，但第四个上游的唯一默认实例（字典序首选）在视图里
+    // 按「当前实例」展示，与 8104 端口、端点清单和默认链路的取法保持一致。
+    let dexkit_primary = instances
+        .iter()
+        .filter(|i| i.role == Role::Auxiliary && is_dexkit_module(&i.module_id))
+        .map(|i| i.instance_id.clone())
+        .min();
     instances
         .into_iter()
         .map(|instance| {
             let brief = briefs.get(&instance.instance_id);
             let engine = instance.engine;
             let container_supported = brief.is_some_and(|b| b.container_supported);
+            let active_view = active.values().any(|id| id == &instance.instance_id)
+                || dexkit_primary.as_deref() == Some(instance.instance_id.as_str());
             InstanceRuntimeView {
                 name: brief
                     .map(|b| b.name.clone())
                     .unwrap_or_else(|| instance.module_id.clone()),
                 admin_ui: brief.and_then(|b| b.admin_ui.clone()),
                 port: ports.get(&instance.instance_id).copied().flatten(),
-                active: active.values().any(|id| id == &instance.instance_id),
+                active: active_view,
                 disabled: disabled.contains(&instance.module_id),
                 prepared: env_facts.prepared.contains(&instance.instance_id),
                 env_pinned: env_facts.pinned.get(&instance.instance_id).copied(),
@@ -4399,6 +4408,8 @@ fn default_ordered_ids(roles: &RolesDoc, instances: Vec<Instance>) -> Result<Vec
 ///
 /// 没有 active 槽的角色（总装、辅助）以及槽位指向已卸载或已停用实例的角色，
 /// 保留该角色全部候选——否则整层会凭空消失，比多起一个实例更糟。
+/// DexKit 是第四个上游：多个 DexKit 实例时只保留字典序首个（与 8104 端口和
+/// 端点清单同一口径），普通 auxiliary 仍全部保留。
 /// 抽成纯函数便于离线断言同 role 多实例的取舍。
 fn active_instances_only(
     active: &BTreeMap<String, String>,
@@ -4416,6 +4427,16 @@ fn active_instances_only(
         if let Some(active_id) = active.get(&role) {
             if group.iter().any(|i| &i.instance_id == active_id) {
                 group.retain(|i| &i.instance_id == active_id);
+            }
+        }
+        if role == "auxiliary" {
+            let primary = group
+                .iter()
+                .filter(|i| is_dexkit_module(&i.module_id))
+                .map(|i| i.instance_id.clone())
+                .min();
+            if let Some(primary) = primary {
+                group.retain(|i| !is_dexkit_module(&i.module_id) || i.instance_id == primary);
             }
         }
         out.extend(group);
@@ -5278,6 +5299,52 @@ mod tests {
         let plan = ChainPlan::from_default(&ids);
         assert!(plan.is_default);
         assert_eq!(plan.chain_id, DEFAULT_CHAIN_ID);
+    }
+
+    /// DexKit 是第四个上游：默认链路按 输入 → 模型 → 输出 → DexKit → 总装
+    /// 排列，普通 auxiliary 排在总装之后。
+    #[test]
+    fn default_chain_orders_dexkit_before_shell() {
+        let roles = launcher_core::lifecycle::embedded_roles().unwrap();
+        let ids = default_ordered_ids(
+            &roles,
+            vec![
+                chain_instance("sh@stable", "shell"),
+                chain_instance("local/aux-notes@local", "auxiliary"),
+                chain_instance("local/dexkit@local", "auxiliary"),
+                chain_instance("out@stable", "output"),
+                chain_instance("llm@stable", "llm"),
+                chain_instance("in@stable", "input"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            ids,
+            vec![
+                "in@stable",
+                "llm@stable",
+                "out@stable",
+                "local/dexkit@local",
+                "sh@stable",
+                "local/aux-notes@local",
+            ]
+        );
+    }
+
+    /// 多个 DexKit 实例时默认链路只带字典序首个（与 8104 和端点清单同一口径）。
+    #[test]
+    fn default_chain_keeps_only_primary_dexkit() {
+        let roles = launcher_core::lifecycle::embedded_roles().unwrap();
+        let kept = active_instances_only(
+            &BTreeMap::new(),
+            vec![
+                chain_instance("local/dexkit@b", "auxiliary"),
+                chain_instance("local/aux-notes@local", "auxiliary"),
+                chain_instance("local/dexkit@a", "auxiliary"),
+            ],
+        );
+        let ids = default_ordered_ids(&roles, kept).unwrap();
+        assert_eq!(ids, vec!["local/dexkit@a", "local/aux-notes@local"]);
     }
 
     /// 切换 active 后默认链路必须跟着换人：同 role 只留 active 那一个，
