@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-17T12:00:00Z",
+  "endpoints": {
+    "input": "http://127.0.0.1:8101/",
+    "llm": "http://127.0.0.1:18102/",
+    "dexkit": "http://127.0.0.1:18101/"
+  }
+}

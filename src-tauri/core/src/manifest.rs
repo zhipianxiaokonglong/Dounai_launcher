@@ -138,10 +138,11 @@ mod tests {
         include_str!("../../../contracts/examples/moodvoice.v2.json"),
         include_str!("../../../contracts/examples/dounai-ui.v2.json"),
         include_str!("../../../contracts/examples/dounai-memory-reserved.v2.json"),
+        include_str!("../../../contracts/examples/dexkit.v2.json"),
     ];
 
     #[test]
-    fn five_contract_examples_deserialize() {
+    fn six_contract_examples_deserialize() {
         for text in EXAMPLES {
             let m: ModuleManifestV2 = serde_json::from_str(text).expect("样例应能解析");
             assert_eq!(m.schema_version, 2);

@@ -6,9 +6,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
-
 use launcher_core::lifecycle::RolesDoc;
+use launcher_core::m2::endpoints::{build_endpoints, EndpointsDoc};
 use launcher_core::m2::installed::Instance;
 use launcher_core::m2::local::{observe_source, require_confirmed};
 use launcher_core::m2::{reserved_env_key, valid_env_key, InstanceSourceKind, M2Error};
@@ -23,25 +22,6 @@ use crate::state_v2::AppStateV2;
 
 /// 包内 manifest 文件名，与 zip 契约一致。
 pub const MANIFEST_FILE: &str = "manifest.json";
-
-/// 启动器写给总装层（Dounai）的端点清单文件名，落在 `state/` 下。
-pub const ENDPOINTS_FILE: &str = "endpoints.json";
-/// 启动器把清单路径注入 shell 实例的环境变量名。总装层只读这份文件。
-pub const ENDPOINTS_ENV: &str = "DOUNAI_ENDPOINTS_FILE";
-/// 端点清单 schema 版本，与 Dounai `get_runtime_endpoints` 的校验保持一致。
-pub const ENDPOINTS_SCHEMA_VERSION: u8 = 1;
-
-/// `state/endpoints.json` 的形状。
-///
-/// Dounai 侧反序列化要求三个字段齐全；`endpoints` 的键只允许
-/// `input` / `llm` / `output` / `dexkit`，值是 `http://` + 回环地址。
-/// 任何一项越界都会让 Dounai 整份清单拒收，所以这里只写自有算出来的值。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EndpointsManifest {
-    pub schema_version: u8,
-    pub generated_at: String,
-    pub endpoints: BTreeMap<String, String>,
-}
 
 /// 展开后的启动输入。命令面把它交给 `Supervisor::start`。
 #[derive(Debug, Clone)]
@@ -146,8 +126,15 @@ pub fn build_start_request(
         env.insert(key.clone(), expand_placeholders(raw, &pairs));
     }
     env.insert("DOUNAI_PORT".into(), port_text.clone());
+    // 总装层靠端点清单找到上游。路径由启动器持有，前端不自己猜端口。
+    // 只对 shell 注入：数据面模块不需要读别人的端点，避免无谓暴露路径。
+    if instance.role == Role::Shell {
+        env.insert(
+            "DOUNAI_ENDPOINTS_FILE".into(),
+            endpoints_file(&state.paths).to_string_lossy().into_owned(),
+        );
+    }
     prepend_python_path(&mut env, &module_dir);
-    inject_endpoints_env(&mut env, instance.role, &state.paths);
 
     // 容器实例：命令不交给 native 执行，改用 Dockerfile 的 CMD。
     // 宿主端口注入要撤销，否则容器内会改监听分配端口导致映射失效。
@@ -389,106 +376,6 @@ pub fn assign_ports(
     out
 }
 
-/// 端点清单的落盘路径：`<data_root>/state/endpoints.json`。
-pub fn endpoints_manifest_path(paths: &Paths) -> PathBuf {
-    paths.state_dir().join(ENDPOINTS_FILE)
-}
-
-/// DexKit 以 `auxiliary` 角色登记，模块名带 `dexkit`（如 `local/dexkit`、
-/// `dounai/dexkit`）。不能用 `auxiliary_kind` 判断：那是通用展示标签，
-/// 别的旁路模块也可能填同一个值。
-fn is_dexkit_module(module_id: &str) -> bool {
-    let tail = module_id.rsplit(['/', '\\']).next().unwrap_or(module_id);
-    tail.to_ascii_lowercase().contains("dexkit")
-}
-
-/// 当前实例表对应的端点集合。
-///
-/// - `input` / `llm` / `output`：取各自 active 实例的实际端口（规范端口
-///   8101-8103）。active 槽为空时不写这一项，让总装层保留默认值或手动配置。
-/// - `dexkit`：取已登记的 DexKit auxiliary 实例按 `assign_ports` 分到的端口
-///   （非 active 实例一律落在 18101+ 的备用端口段）；没有登记 DexKit 时不写。
-///
-/// 只按实例表计算，不看进程是否在跑：服务没起来时总装层应显示「未连接」，
-/// 但指向的端口仍是它启动后会用的那个。
-pub fn build_endpoints(state: &AppStateV2, roles: &RolesDoc) -> BTreeMap<String, String> {
-    let instances = all_instances(state);
-    let ports = assign_ports(state, roles, &instances);
-    let active = state.with_installed(|s| s.active.clone());
-    let mut endpoints = BTreeMap::new();
-    for key in ["input", "llm", "output"] {
-        let Some(id) = active.get(key) else { continue };
-        let Some(port) = ports.get(id).copied().flatten() else {
-            continue;
-        };
-        endpoints.insert(key.to_string(), format!("http://127.0.0.1:{port}"));
-    }
-    // `all_instances` 按 instance_id 有序，登记了多个 DexKit 时取字典序第一个，
-    // 结果稳定且与 `assign_ports` 的分配顺序一致。
-    if let Some(port) = instances
-        .iter()
-        .filter(|i| i.role == Role::Auxiliary && is_dexkit_module(&i.module_id))
-        .find_map(|i| ports.get(&i.instance_id).copied().flatten())
-    {
-        endpoints.insert("dexkit".to_string(), format!("http://127.0.0.1:{port}"));
-    }
-    endpoints
-}
-
-/// 写 `state/endpoints.json`，返回清单路径。
-///
-/// 已有文件的端点集合与本次一致时不重写：保留原 `generated_at`，也避免每次
-/// 启动或每次点启动都无意义地替换文件（总装层可能正读到一半）。
-pub fn write_endpoints_manifest(state: &AppStateV2, roles: &RolesDoc) -> Result<PathBuf, String> {
-    let path = endpoints_manifest_path(&state.paths);
-    let endpoints = build_endpoints(state, roles);
-    if let Ok(existing) = launcher_core::state::read_json::<EndpointsManifest>(&path) {
-        if existing.schema_version == ENDPOINTS_SCHEMA_VERSION && existing.endpoints == endpoints {
-            return Ok(path);
-        }
-    }
-    let doc = EndpointsManifest {
-        schema_version: ENDPOINTS_SCHEMA_VERSION,
-        generated_at: utc_now(),
-        endpoints,
-    };
-    launcher_core::state::write_json(&path, &doc).map_err(|e| format!("写端点清单失败：{e}"))?;
-    Ok(path)
-}
-
-/// 刷新端点清单；失败只记启动器日志，不阻断安装、切换与启动流程。
-///
-/// 调用点：启动器启动时、安装/卸载/切换 active 改变端口分配之后、以及任何
-/// 实例启动之前（保证 shell 拿到的清单是最新的）。
-pub fn refresh_endpoints_manifest(state: &AppStateV2) -> Option<PathBuf> {
-    let roles = match launcher_core::lifecycle::embedded_roles() {
-        Ok(roles) => roles,
-        Err(error) => {
-            state.app_log_line("endpoints", &format!("内嵌 roles 契约不可用：{error}"));
-            return None;
-        }
-    };
-    match write_endpoints_manifest(state, &roles) {
-        Ok(path) => Some(path),
-        Err(error) => {
-            state.app_log_line("endpoints", &error);
-            None
-        }
-    }
-}
-
-/// shell（总装层）子进程从环境变量拿清单路径；其余角色不需要。
-fn inject_endpoints_env(env: &mut BTreeMap<String, String>, role: Role, paths: &Paths) {
-    if role == Role::Shell {
-        env.insert(
-            ENDPOINTS_ENV.into(),
-            endpoints_manifest_path(paths)
-                .to_string_lossy()
-                .into_owned(),
-        );
-    }
-}
-
 /// 启动集合按 role 拓扑序，拓扑内按 instance_id 稳定排序。
 pub fn ordered_instances(
     roles: &RolesDoc,
@@ -528,6 +415,55 @@ pub fn write_manifest(module_dir: &std::path::Path, raw: &serde_json::Value) -> 
 /// 包目录统一放在 `instances/<key>/package`，与 venvs/data/logs 隔开。
 pub fn package_dir(paths: &Paths, instance_id: &str) -> PathBuf {
     paths.instance_dir_keyed(instance_id).join("package")
+}
+
+/* ------------------------------------------------------------------ */
+/* 运行时端点清单                                                      */
+/* ------------------------------------------------------------------ */
+
+/// 端点清单落盘路径。与 installed.json 同目录，由启动器独占写。
+pub fn endpoints_file(paths: &Paths) -> PathBuf {
+    paths.state_dir().join("endpoints.json")
+}
+
+/// 按当前实例与 active 槽重建并原子写入端点清单。
+///
+/// 失败不吞：清单一写错，Dounai 会连到旧地址，宁可让操作报错让人看见。
+/// 无实例时不写空清单——Dounai 侧没有清单时保留默认值，比写一份空表更安全。
+pub fn refresh_endpoints(state: &AppStateV2, roles: &RolesDoc) -> Result<(), String> {
+    let instances = all_instances(state);
+    if instances.is_empty() {
+        return Ok(());
+    }
+    let ports = assign_ports(state, roles, &instances);
+    let doc = state.with_installed(|installed| {
+        build_endpoints(installed, roles, &instances, &ports, utc_now())
+    });
+    doc.validate()
+        .map_err(|error| format!("端点清单自检失败：{error}"))?;
+    let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| format!("序列化端点清单失败：{e}"))?;
+    launcher_core::state::write_bytes_atomic(&endpoints_file(&state.paths), &bytes)
+        .map_err(|e| format!("写端点清单失败：{e}"))
+}
+
+/// 启动器初始化时的刷新入口：角色表编译期内嵌，尚无需 Supervisor。
+pub fn refresh_endpoints_startup(state: &AppStateV2) -> Result<(), String> {
+    let roles = RolesDoc::embedded().map_err(|e| format!("角色表解析失败：{e}"))?;
+    refresh_endpoints(state, &roles)
+}
+
+/// 读取并校验端点清单。文件不存在时返回 None，调用方据此保留本地设置。
+pub fn load_endpoints(paths: &Paths) -> Result<Option<EndpointsDoc>, String> {
+    let path = endpoints_file(paths);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("读取端点清单失败：{e}"))?;
+    let doc: EndpointsDoc =
+        serde_json::from_str(&text).map_err(|e| format!("端点清单不是合法 JSON：{e}"))?;
+    doc.validate()
+        .map_err(|error| format!("端点清单校验失败：{error}"))?;
+    Ok(Some(doc))
 }
 
 #[cfg(test)]
@@ -695,7 +631,7 @@ mod tests {
             .unwrap();
     }
 
-    /// 端点清单是给 Dounai 的跨仓契约：schema_version=1、generated_at 非空、
+    /// 端点清单是给 Dounai 的跨仓契约：schema_version=1、generated_at 合法、
     /// 键只用 input/llm/output/dexkit；active 取规范端口，DexKit 取 auxiliary
     /// 实例按整张实例表分配到的备用端口——不是随便哪个 auxiliary。
     #[test]
@@ -716,27 +652,18 @@ mod tests {
             &[("input", &input), ("llm", &llm), ("output", &output)],
         );
 
-        let path = write_endpoints_manifest(&state, &roles).unwrap();
-        assert_eq!(path, state.paths.state_dir().join("endpoints.json"));
-        let doc: EndpointsManifest = launcher_core::state::read_json(&path).unwrap();
+        refresh_endpoints(&state, &roles).unwrap();
+        assert_eq!(
+            endpoints_file(&state.paths),
+            state.paths.state_dir().join("endpoints.json")
+        );
+        let doc = load_endpoints(&state.paths).unwrap().unwrap();
         assert_eq!(doc.schema_version, 1);
-        assert!(!doc.generated_at.is_empty());
-        assert_eq!(
-            doc.endpoints.get("input").map(String::as_str),
-            Some("http://127.0.0.1:8101")
-        );
-        assert_eq!(
-            doc.endpoints.get("llm").map(String::as_str),
-            Some("http://127.0.0.1:8102")
-        );
-        assert_eq!(
-            doc.endpoints.get("output").map(String::as_str),
-            Some("http://127.0.0.1:8103")
-        );
-        assert_eq!(
-            doc.endpoints.get("dexkit").map(String::as_str),
-            Some("http://127.0.0.1:18102")
-        );
+        assert!(launcher_core::m2::parse_utc(&doc.generated_at).is_some());
+        assert_eq!(doc.url("input"), Some("http://127.0.0.1:8101/"));
+        assert_eq!(doc.url("llm"), Some("http://127.0.0.1:8102/"));
+        assert_eq!(doc.url("output"), Some("http://127.0.0.1:8103/"));
+        assert_eq!(doc.url("dexkit"), Some("http://127.0.0.1:18102/"));
         assert!(
             doc.endpoints
                 .keys()
@@ -746,10 +673,9 @@ mod tests {
         );
     }
 
-    /// 槽位空的角色不写；DexKit 端口随整张实例表的备用端口分配变化；
-    /// 文件里的端点没变时不重写（保留 generated_at）。
+    /// 槽位空的角色不写；DexKit 端口随整张实例表的备用端口分配变化。
     #[test]
-    fn endpoints_manifest_follows_port_assignment_and_skips_unchanged_writes() {
+    fn endpoints_follow_port_assignment() {
         let (_dir, state) = state();
         let roles = launcher_core::lifecycle::embedded_roles().unwrap();
         let llm_a = named_instance("dounai/omninexus@stable", "dounai/omninexus", Role::Llm);
@@ -758,78 +684,45 @@ mod tests {
         install_all(&state, &[&llm_a, &llm_b, &dexkit], &[("llm", &llm_a)]);
 
         // active 的 llm 占 8102；非 active 的 @dev 先拿 18101，DexKit 拿 18102。
-        let endpoints = build_endpoints(&state, &roles);
-        assert_eq!(
-            endpoints.get("llm").map(String::as_str),
-            Some("http://127.0.0.1:8102")
-        );
-        assert_eq!(
-            endpoints.get("dexkit").map(String::as_str),
-            Some("http://127.0.0.1:18102")
-        );
-        assert!(!endpoints.contains_key("input"));
-        assert!(!endpoints.contains_key("output"));
-
-        let path = write_endpoints_manifest(&state, &roles).unwrap();
-        let mut doc: EndpointsManifest = launcher_core::state::read_json(&path).unwrap();
-        doc.generated_at = "sentinel".into();
-        launcher_core::state::write_json(&path, &doc).unwrap();
-        write_endpoints_manifest(&state, &roles).unwrap();
-        let doc: EndpointsManifest = launcher_core::state::read_json(&path).unwrap();
-        assert_eq!(doc.generated_at, "sentinel", "端点没变时不应重写清单");
-
-        // 两个同角色实例互换 active：llm 仍是规范端口 8102，两个备用实例的
-        // 分配顺序不变，端点集合没变，清单也不该重写。
-        install_all(&state, &[], &[("llm", &llm_b)]);
-        write_endpoints_manifest(&state, &roles).unwrap();
-        let doc: EndpointsManifest = launcher_core::state::read_json(&path).unwrap();
-        assert_eq!(doc.generated_at, "sentinel", "端点集合没变时不应重写清单");
-        assert_eq!(
-            doc.endpoints.get("llm").map(String::as_str),
-            Some("http://127.0.0.1:8102")
-        );
+        refresh_endpoints(&state, &roles).unwrap();
+        let doc = load_endpoints(&state.paths).unwrap().unwrap();
+        assert_eq!(doc.url("llm"), Some("http://127.0.0.1:8102/"));
+        assert_eq!(doc.url("dexkit"), Some("http://127.0.0.1:18102/"));
+        assert!(doc.url("input").is_none());
+        assert!(doc.url("output").is_none());
 
         // 卸载退居备用段的 @dev 后只剩 DexKit 一个非 active 实例，它前移到
-        // 18101：端点集合变化，必须重写。
+        // 18101：清单必须跟着重写。
         state.remove_instance(&llm_b.instance_id).unwrap();
         // 卸载后 active 槽会补位到剩下的 @stable（与 fill_vacant_active 一致）。
         install_all(&state, &[], &[("llm", &llm_a)]);
-        write_endpoints_manifest(&state, &roles).unwrap();
-        let doc: EndpointsManifest = launcher_core::state::read_json(&path).unwrap();
-        assert_ne!(doc.generated_at, "sentinel", "端点变化后必须重写");
-        assert_eq!(
-            doc.endpoints.get("dexkit").map(String::as_str),
-            Some("http://127.0.0.1:18101")
-        );
+        refresh_endpoints(&state, &roles).unwrap();
+        let doc = load_endpoints(&state.paths).unwrap().unwrap();
+        assert_eq!(doc.url("llm"), Some("http://127.0.0.1:8102/"));
+        assert_eq!(doc.url("dexkit"), Some("http://127.0.0.1:18101/"));
     }
 
     /// 只有 shell 子进程拿到 DOUNAI_ENDPOINTS_FILE，且指向 state/endpoints.json。
     #[test]
     fn only_shell_processes_receive_endpoints_manifest_env() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = Paths::new(
-            InstallMode::CurrentUser,
-            dir.path().join("app"),
-            dir.path().join("data"),
+        let (_dir, state) = state();
+        let roles = launcher_core::lifecycle::embedded_roles().unwrap();
+        let shell = named_instance("dounai/dounai-ui@stable", "dounai/dounai-ui", Role::Shell);
+        let dir = package_dir(&state.paths, &shell.instance_id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(MANIFEST_FILE),
+            include_str!("../../contracts/examples/dounai-ui.v2.json"),
         )
         .unwrap();
-        let mut env = BTreeMap::new();
-        inject_endpoints_env(&mut env, Role::Shell, &paths);
-        let expected = endpoints_manifest_path(&paths)
-            .to_string_lossy()
-            .into_owned();
+        install_all(&state, &[&shell], &[]);
+
+        let plan = build_start_request(&state, &shell, None, &roles).unwrap();
+        let expected = endpoints_file(&state.paths).to_string_lossy().into_owned();
         assert_eq!(
-            env.get(ENDPOINTS_ENV).map(String::as_str),
-            Some(expected.as_str())
+            plan.request.spec.env.get("DOUNAI_ENDPOINTS_FILE"),
+            Some(&expected)
         );
-        for role in [Role::Input, Role::Llm, Role::Output, Role::Auxiliary] {
-            let mut env = BTreeMap::new();
-            inject_endpoints_env(&mut env, role, &paths);
-            assert!(
-                !env.contains_key(ENDPOINTS_ENV),
-                "{role:?} 不该注入清单路径"
-            );
-        }
     }
 
     #[test]

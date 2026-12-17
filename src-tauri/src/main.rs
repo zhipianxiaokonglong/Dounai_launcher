@@ -84,9 +84,11 @@ fn main() {
             if !healed.is_empty() {
                 eprintln!("已把 {} 补为所在角色的 active 实例", healed.join("、"));
             }
-            // 端点清单（state/endpoints.json）给总装层 Dounai 用：启动时写一次，
-            // shell 实例通过 DOUNAI_ENDPOINTS_FILE 拿到它的路径。失败只记日志。
-            dounai_launcher::lifecycle_ops::refresh_endpoints_manifest(&state);
+            // 端点清单随启动器重启刷新：Dounai 可能比启动器晚启动，
+            // 先写盘才能保证它一启动就读到当前 active 与旁路端口。
+            if let Err(error) = dounai_launcher::lifecycle_ops::refresh_endpoints_startup(&state) {
+                eprintln!("端点清单写入失败：{error}");
+            }
             app.manage(state);
 
             let supervisor =
@@ -139,6 +141,7 @@ fn main() {
             dounai_launcher::commands_v2::catalog_cache,
             dounai_launcher::commands_v2::trust_info,
             dounai_launcher::commands_v2::settings_snapshot,
+            dounai_launcher::commands_v2::get_runtime_endpoints,
             dounai_launcher::commands_v2::purge_local_data,
             dounai_launcher::commands_v2::read_module_manifests,
             dounai_launcher::commands_v2::open_admin_window,

@@ -132,6 +132,7 @@ const retentionSchema = read('retention-v1.schema.json');
 const installSchema = read('install-v1.schema.json');
 const depsSchema = read('deps-v1.schema.json');
 const chainsSchema = read('chains-v1.schema.json');
+const endpointsSchema = read('endpoints-v1.schema.json');
 
 report.push('== 角色枚举 ==');
 const roleIds = roles.roles.map((r) => r.id);
@@ -159,10 +160,10 @@ expect('shell 保留手动切回', byId.shell.rollback === 'manual_switch_back')
 expect('shell 不做契约探测', byId.shell.required_contract === null);
 expect('output 可降级且降级模式已声明', byId.output.degradable === true && byId.output.degrade_modes.length === 2);
 
-report.push('== 五份 v2 manifest ==');
+report.push('== 六份 v2 manifest ==');
 const sampleFiles = [
   'dounai-input.v2.json', 'omninexus.v2.json', 'moodvoice.v2.json',
-  'dounai-ui.v2.json', 'dounai-memory-reserved.v2.json'
+  'dounai-ui.v2.json', 'dounai-memory-reserved.v2.json', 'dexkit.v2.json'
 ];
 const samples = sampleFiles.map((f) => ({ file: f, data: read(`examples/${f}`) }));
 for (const { file, data } of samples) validates(`${file} 通过 module-v2.schema.json`, data, moduleSchema);
@@ -202,8 +203,13 @@ for (const { file, data } of containerSamples) {
 }
 const noContainer = samples.filter(({ data }) => !data.container).map(({ file }) => file);
 expect('shell 与 auxiliary 样例不声明 container',
-  noContainer.length === 2 && noContainer.includes('dounai-ui.v2.json')
-  && noContainer.includes('dounai-memory-reserved.v2.json'), noContainer.join(','));
+  noContainer.length === 3 && noContainer.includes('dounai-ui.v2.json')
+  && noContainer.includes('dounai-memory-reserved.v2.json')
+  && noContainer.includes('dexkit.v2.json'), noContainer.join(','));
+const dexkitSample = samples.find(({ file }) => file === 'dexkit.v2.json').data;
+expect('dexkit 样例是 tooling 旁路且不占 active 槽与规范端口',
+  dexkitSample.role === 'auxiliary' && dexkitSample.auxiliary_kind === 'tooling'
+  && dexkitSample.ports.length === 0 && dexkitSample.entry.health === null);
 rejects('module-v2 拒绝 shell 声明 container', {
   ...samples[3].data, container: {
     dockerfile: 'Dockerfile', base_image: 'python:3.12-slim', internal_port: 8000
@@ -214,7 +220,7 @@ report.push('== 负例必须被拒 ==');
 const base = samples[1].data;
 const clone = (patch) => JSON.parse(JSON.stringify({ ...base, ...patch }));
 report.push('== 包序列 ==');
-expect('五份样例声明包序列且从 1 起',
+expect('六份样例声明包序列且从 1 起',
   samples.every(({ data }) => Number.isInteger(data.package_seq) && data.package_seq >= 1));
 rejects('module-v2 拒绝 package_seq 为 0', clone({ package_seq: 0 }), moduleSchema);
 rejects('module-v2 拒绝非整数 package_seq', clone({ package_seq: 1.5 }), moduleSchema);
@@ -499,6 +505,21 @@ for (const [name, file, schema] of [
   validates(`${name} 通过 ${schema.$id.split('/').pop()}`, read(file), schema);
 }
 
+report.push('== 运行时端点清单契约 ==');
+const endpointsExample = read('examples/state/endpoints.json');
+validates('endpoints-v1 接受启动器写出的清单样例', endpointsExample, endpointsSchema);
+validates('endpoints-v1 接受空端点表', { ...endpointsExample, endpoints: {} }, endpointsSchema);
+rejects('endpoints-v1 拒绝远程地址', {
+  ...endpointsExample, endpoints: { llm: 'http://192.168.1.2:8102/' }
+}, endpointsSchema);
+rejects('endpoints-v1 拒绝 https', {
+  ...endpointsExample, endpoints: { llm: 'https://127.0.0.1:8102/' }
+}, endpointsSchema);
+rejects('endpoints-v1 拒绝未知键', {
+  ...endpointsExample, endpoints: { unknown: 'http://127.0.0.1:8101/' }
+}, endpointsSchema);
+rejects('endpoints-v1 拒绝错误版本', { ...endpointsExample, schema_version: 2 }, endpointsSchema);
+
 report.push('== M8 多源契约 ==');
 const sourcesExample = read('examples/state/sources.json');
 const communitySource = {
@@ -629,7 +650,7 @@ expect('chains-v1 不含默认链路标记，默认链路由实例表隐式生�
   && chainsExample.chains.every((c) => !('is_default' in c)));
 
 // 断言数量固定。误删或跳过断言时，不能只靠 failed 判绿。
-const EXPECTED_ASSERTIONS = 189;
+const EXPECTED_ASSERTIONS = 202;
 const count = report.filter((x) => x.startsWith('通过') || x.startsWith('失败')).length;
 console.log(report.join('\n'));
 console.log('');

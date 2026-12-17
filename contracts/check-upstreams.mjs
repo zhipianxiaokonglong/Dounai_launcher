@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // 跨仓一致性检查：roles-v1.json 声明的端口、health 与契约探测路径，
-// 必须与组装层和三个上游的源码一致。
+// 必须与组装层、三个数据面上游以及 DexKit 辅助模块的源码一致。
 //
 // 用法：
-//   node contracts/check-upstreams.mjs [--root <五仓共同上级目录>]
+//   node contracts/check-upstreams.mjs [--root <六仓共同上级目录>]
 //   node contracts/check-upstreams.mjs --root ../upstreams   # CI
 //
 // 默认 root 是 contracts/ 的上两级，即本地工作区根目录。
@@ -41,7 +41,7 @@ function read(rel) {
   const p = path.join(root, rel);
   if (!fs.existsSync(p)) {
     console.error(`缺少文件：${p}`);
-    console.error('源码缺失时检查不能跳过，请确认五个仓都已检出。');
+    console.error('源码缺失时检查不能跳过，请确认六个仓都已检出。');
     process.exit(1);
   }
   return fs.readFileSync(p, 'utf8');
@@ -117,8 +117,37 @@ if (block) {
   }
 }
 
+// DexKit 是 auxiliary 旁路模块：不占规范端口，由启动器按备用端口段分配。
+// 端点清单用 module_id 末段（dounai/dexkit 或 local/dexkit）识别它，并要求
+// 启动命令带 {venv_python}、health 路径与 Dounai 客户端一致。
+const dexkitManifest = JSON.parse(read('DexKit/manifest.json'));
+const dexkitServer = read('DexKit/src/dexkit/server.py');
+check(
+  'DexKit manifest 是 tooling 旁路且不占规范端口',
+  dexkitManifest.role === 'auxiliary'
+    && dexkitManifest.auxiliary_kind === 'tooling'
+    && Array.isArray(dexkitManifest.ports)
+    && dexkitManifest.ports.length === 0,
+  `${dexkitManifest.role}/${dexkitManifest.auxiliary_kind}`,
+);
+check(
+  'DexKit manifest 的 module_id 可被端点清单识别',
+  dexkitManifest.module_id.split('/').pop().toLowerCase() === 'dexkit',
+  dexkitManifest.module_id,
+);
+check(
+  'DexKit 启动命令由启动器注入 venv 并运行 dexkit 模块',
+  /\{venv_python\}\s+-m\s+dexkit\b/.test(dexkitManifest.entry?.command ?? ''),
+  dexkitManifest.entry?.command,
+);
+check(
+  'DexKit 的 health 路径与 Dounai 客户端一致',
+  dexkitServer.includes('"/v1/health"'),
+  '/v1/health',
+);
+
 // 正则一个都没匹配到时差异为空，会假通过。断言检查项数量堵住这个口子。
-const expectedChecks = Object.keys(upstreams).length * 3 + dataPlane.length + 2;
+const expectedChecks = Object.keys(upstreams).length * 3 + dataPlane.length + 2 + 4;
 check('检查项齐全', report.length === expectedChecks);
 
 console.log(report.join('\n'));

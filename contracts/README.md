@@ -15,14 +15,16 @@
 | `sources-v1.schema.json` | `state/sources.json` 的源注册表、catalog 公钥与每源水位 | 启动器 |
 | `trust-v1.schema.json` | `state/trust.json` 的公钥信任列表（只管包签名） | 启动器 |
 | `retention-v1.schema.json` | `state/retention.json` 的旧版保留策略 | 启动器 |
+| `chains-v1.schema.json` | `state/chains.json` 的模块启动链路注册表 | 启动器 |
+| `endpoints-v1.schema.json` | `state/endpoints.json` 的运行时端点清单（input/llm/output/dexkit） | 启动器 |
 | `install-v1.schema.json` | `state/install.json` 的双根、安装模式与 uv 定位 | M5 安装器写，M1 夹具可写 |
 | `deps-v1.schema.json` | `state/deps/<instance_key>/<sha256>.json` 的 generation 元数据 | 环境引擎 |
 | `source-adapter-v1.md` | `SourceAdapter` trait 的接口与不变式 | 启动器仓 |
 | `source-token-v1.md` | 源邀请码的一行格式、校验位边界与解析规则 | 启动器仓 |
 | `validate.mjs` | 零依赖契约校验器 | 启动器仓 |
-| `check-upstreams.mjs` | 核对角色声明与五个仓源码是否一致 | 启动器仓 |
-| `examples/*.v2.json` | 五个角色的 schema 校验样例 | 启动器仓 |
-| `examples/state/*.json` | `install.json`、`deps.json` 与 `sources.json` 的状态数据样例 | 启动器仓 |
+| `check-upstreams.mjs` | 核对角色声明、DexKit 与六个仓源码是否一致 | 启动器仓 |
+| `examples/*.v2.json` | 五个角色与 DexKit 的 schema 校验样例 | 启动器仓 |
+| `examples/state/*.json` | `install.json`、`deps.json`、`sources.json`、`chains.json` 与 `endpoints.json` 的状态数据样例 | 启动器仓 |
 
 ## 五个角色
 
@@ -85,15 +87,15 @@ node contracts/validate.mjs
 node contracts/check-upstreams.mjs
 ```
 
-`validate.mjs` 零依赖，按 `module-v2.schema.json` 校验五份样例与三份状态样例，并核对角色枚举与样例的端口、health、依赖。当前 154 项断言全部通过。CI 另用 ajv 编译七份状态 schema，并对 manifest 与状态样例做数据级校验。
+`validate.mjs` 零依赖，按 `module-v2.schema.json` 校验六份样例与五份状态样例，并核对角色枚举与样例的端口、health、依赖。当前 202 项断言全部通过。CI 另用 ajv 编译九份状态 schema，并对 manifest 与状态样例做数据级校验。
 
 负例覆盖未知 role、路径穿越、缺 `pubkey` 与未验证实例自动更新。M1 新增的负例覆盖相对路径、哈希格式与未知 `kind`。M8 新增的负例覆盖 catalog 自述 `pubkey`、缺 `signer_fp`、源条目缺指纹、内置源可删除、社区源可自动更新、公共后缀白名单与撤销后仍启用。
 
-`check-upstreams.mjs` 从组装层与三个上游的源码解析 GET 路由和端口，逐项比对 `roles-v1.json`。默认读取工作区根目录下的五个仓；用 `--root` 指向别的检出布局，用 `--roles` 指向另一份角色契约做负例测试。源码缺失、路径不一致或正则零匹配都判失败，不把检查不适用当成通过。
+`check-upstreams.mjs` 从组装层、三个数据面上游与 DexKit 的源码解析 GET 路由、端口与 manifest，逐项比对 `roles-v1.json`。默认读取工作区根目录下的六个仓；用 `--root` 指向别的检出布局，用 `--roles` 指向另一份角色契约做负例测试。源码缺失、路径不一致或正则零匹配都判失败，不把检查不适用当成通过。
 
-[contracts.yml](../.github/workflows/contracts.yml) 在每次 push 与 PR 检出四个上游仓。job 依次运行两份校验器。ajv 接着编译七份状态 schema，校验五份 manifest 样例与三份状态样例。workflow 不设跳过条件，也不使用 `continue-on-error`。
+[contracts.yml](../.github/workflows/contracts.yml) 在每次 push 与 PR 检出五个上游仓。job 依次运行两份校验器。ajv 接着编译九份状态 schema，校验六份 manifest 样例与五份状态样例。workflow 不设跳过条件，也不使用 `continue-on-error`。
 
-`validate.mjs` 不校验 `format` 关键字。draft 2020-12 把 `format` 当注释，所以时间字段另用 `pattern` 断言 UTC 格式。CI 的 ajv 带 `-c ajv-formats` 编译七份状态 schema，对五份 manifest 样例与三份状态样例做数据级校验，`date-time` 在 CI 生效。本地复核命令见 workflow，需装 `ajv-cli@5` 与 `ajv-formats@3`。
+`validate.mjs` 不校验 `format` 关键字。draft 2020-12 把 `format` 当注释，所以时间字段另用 `pattern` 断言 UTC 格式。CI 的 ajv 带 `-c ajv-formats` 编译九份状态 schema，对六份 manifest 样例与五份状态样例做数据级校验，`date-time` 在 CI 生效。本地复核命令见 workflow，需装 `ajv-cli@5` 与 `ajv-formats@3`。
 
 ## 导入期 v1 → v2 转换边界
 
@@ -150,12 +152,12 @@ cargo run --bin sign_catalog -- verify --pubkey k5.pub --catalog signed.json
 7. 三个契约端点的返回结构不同，`required_contract.expect.shape` 分别为 `json_schema`、`contract_manifest`、`contract_document`。本版不做统一 schema 化。
 8. 官方 `module_id` 采用 `dounai/` 加 v1 标识。namespace 只是命名，不表示信任；“官方”标签只由内置 K1 指纹验通授予。
 9. `roles.json` 定名为 `roles-v1.json`，文件名带版本，便于后续不兼容升级。
-10. 五份样例的 `signature` 为 `null`、`files` 为 `{}`。样例只用于 schema 校验，不可安装；`category` 表示目标发布形态，正式包须由 K1 签名后才生效。
+10. 六份样例的 `signature` 为 `null`、`files` 为 `{}`。样例只用于 schema 校验，不可安装；`category` 表示目标发布形态，正式包须由 K1 签名后才生效。
 11. `entry.command` 允许写 `{venv_python} -m <pkg>`：引擎同步依赖时不安装项目自身（`--no-install-project`），由启动器在包根存在 `src/` 时把该目录前置进 `PYTHONPATH`。发布方因此可以按“包根 + src 布局 + uv.lock”组织代码，无需在包内再写一份安装步骤。flat 布局不加路径，`-m` 本来就能从工作目录解析包；`entry.env` 自己声明 `PYTHONPATH` 时启动器把 `src/` 拼在原值前面，不覆盖。
 
 ## 变更规则
 
-- `roles-v1.json` 增加或删除 `role` 时，同步改 `module-v2.schema.json` 的 `role` 枚举、`source-v1.schema.json` 的 `active` 键集合、`catalog-v2.schema.json` 的条目枚举与五份样例。
+- `roles-v1.json` 增加或删除 `role` 时，同步改 `module-v2.schema.json` 的 `role` 枚举、`source-v1.schema.json` 的 `active` 键集合、`catalog-v2.schema.json` 的条目枚举与六份样例。
 - 字段语义不兼容时直接改本份契约并同步所有消费者，不叠加兼容分支。只有存在**已分发制品**且需要同时读新旧两代格式时才升文件名版本号；正式完工前没有这种制品。
 - M8 直接改 `catalog-v2` 与 `source-v1`：`signature.key_id` 从 `K5` 常量放开为展示用字符串，新增必填 `signature.signer_fp`；`catalog_state.sequence/expires` 从必填改为“M8 起停止写入”的废弃字段，实例新增可选 `source_id`。新增 `sources-v1.schema.json` 与 `examples/state/sources.json`。官方 catalog 尚未签发，没有已分发制品，因此不升文件名版本号、不写读取旧 catalog 的兼容分支；旧 `installed.json` 里残留的 `sequence/expires` 只读不判。
   <!-- stc-disable-next-line: 下一行含 M6 产品术语，STC G6 判为套话属误报 -->
@@ -171,6 +173,8 @@ cargo run --bin sign_catalog -- verify --pubkey k5.pub --catalog signed.json
 - M5 前置的 v1 导入期转换给 `source-v1` 的实例加可选 `manifest_path`，并写清 `module-v2` 的 `schema_version` 只约束运行时、不禁止导入期转换。字段可选，旧 `installed.json` 不用迁移；zip 实例写这个字段由新增的 `allOf` 硬拒。`validate.mjs` 断言 150 → 153。
 - 新增 `package_seq`：`module-v2` 的 manifest、`catalog-v2` 的条目与 `source-v1` 的实例各加可选整数，缺省 1。包序列只在 `publisher_fp/module_id/variant/version` 内比较，模块版本变化时从 1 重新起算。现网已有包和 catalog 条目不含该字段，按缺省 1 读，不补签；新发布的重打包必须升序列，且 manifest 与 catalog 取值一致。`validate.mjs` 断言 178 → 188。
 - 放宽 `module-v2` 的 `files` 键名，允许 `@`。Tauri 图标实际使用 `128x128@2x.png`，运行时 `validate_relative_path` 本来就接受这个字符，收紧只发生在校验器。路径穿越、绝对路径与盘符仍拒绝，不升文件名版本号；`validate.mjs` 断言 188 → 189。
+- 新增 `endpoints-v1.schema.json` 与 `examples/state/endpoints.json`：启动器写出的运行时端点清单，键只允许 `input` / `llm` / `output` / `dexkit`，值只接受 `http://` + 回环地址 + 端口 + `/` 结尾。`validate.mjs` 断言 189 → 195，CI 同步编译 `endpoints-v1` 并校验样例。
+- 新增 `examples/dexkit.v2.json`（`auxiliary` / `tooling`），端点构建按 `module_id` 末段 `dexkit` 识别 DexKit，同时覆盖 `dounai/dexkit` 与本地目录 `local/dexkit`；`contracts.yml` 增加 DexKit 仓检出，`check-upstreams.mjs` 核对 DexKit manifest 与 `/v1/health`。`validate.mjs` 断言 195 → 202。
 
 警告：把 `unknown_role_policy` 改成降级为 `auxiliary`，第三方模块会绕过契约自检。不要改这个值。
 
