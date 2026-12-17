@@ -84,6 +84,9 @@ fn main() {
             if !healed.is_empty() {
                 eprintln!("已把 {} 补为所在角色的 active 实例", healed.join("、"));
             }
+            // 端点清单（state/endpoints.json）给总装层 Dounai 用：启动时写一次，
+            // shell 实例通过 DOUNAI_ENDPOINTS_FILE 拿到它的路径。失败只记日志。
+            dounai_launcher::lifecycle_ops::refresh_endpoints_manifest(&state);
             app.manage(state);
 
             let supervisor =

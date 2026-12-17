@@ -64,7 +64,7 @@ use launcher_core::manifest::{ModuleManifestV2, Role};
 
 use crate::lifecycle_ops::{
     all_instances, assign_ports, build_start_request, ordered_instances, package_dir,
-    write_manifest,
+    refresh_endpoints_manifest, write_manifest,
 };
 use crate::lifecycle_runtime::Supervisor;
 use crate::m2_http::ReqwestCatalogFetcher;
@@ -620,6 +620,10 @@ fn start_instance(
     // 探不通就把旧的外部标记清掉，允许接管这个端口。
     supervisor.clear_external(&instance.instance_id);
 
+    // 启动前刷新端点清单：shell 子进程只能靠环境变量拿到清单路径，文件必须是
+    // 最新的；其余角色启动也顺带校正一次（安装/卸载/切 active 都会刷新，这里
+    // 兜住外部改动过的文件）。写失败只记日志，不阻断启动。
+    refresh_endpoints_manifest(state);
     let plan = build_start_request(state, instance, port, supervisor.roles())?;
     supervisor.start(plan.request).map(StartOutcome::Managed)
 }
@@ -1388,6 +1392,9 @@ fn switch_active_impl(
             break;
         }
     }
+    // 提交 active 后（或失败回滚后）端口归属已定，刷新端点清单让总装层下次
+    // 读取时拿到新端口。回滚分支里重新拉起的实例也会在 start_instance 里刷一次。
+    refresh_endpoints_manifest(state);
 
     if let Some((failed, error)) = failure {
         let notes = rollback_activation(state, supervisor, previous.as_deref(), &next, failed);
@@ -1650,14 +1657,18 @@ fn fill_vacant_active(
     explicit: bool,
 ) -> Option<String> {
     let path = state.installed_path();
-    state
+    let activated = state
         .mutate_installed(|st| {
             st.fill_vacant_active(&path, role, preferred, explicit)
                 .map_err(|e| e.to_string())
         })
         .ok()
         .flatten()
-        .map(|plan| plan.next)
+        .map(|plan| plan.next);
+    // 安装、卸载、登记/解除目录都会经过这里：active 或实例表可能变了，端点
+    // 清单跟着刷新（含 DexKit auxiliary 实例的备用端口）。
+    refresh_endpoints_manifest(state);
+    activated
 }
 
 /* ------------------------------------------------------------------ */
