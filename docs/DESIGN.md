@@ -344,7 +344,7 @@ M3 已按 role 拓扑启动、Job Object 托管与异步探测重写生命周期
 | 无 Job Object，靠 `taskkill` 兜底 | Job Object 的 kill-on-close 加 `CREATE_NO_WINDOW`，优雅退出超时再 kill |
 | 不记子进程 stdout | 启动器事件默认落盘并按大小轮转；子进程输出由设置页/日志页的开关显式打开（`state/diagnostics.json`，环境变量可临时覆盖） |
 
-**端点清单（`state/endpoints.json`）**：启动器是上游端点的唯一写入方，总装层 Dounai 只读。清单形状为 `{ schema_version: 1, generated_at, endpoints }`，`endpoints` 只允许 `input` / `llm` / `output` / `dexkit` 四个键，值是 `http://127.0.0.1:<port>/`（末尾带斜杠的服务根）。`input` / `llm` / `output` 取各自 active 实例的规范端口（槽位为空时不写该项，让总装层保留默认值）；`dexkit` 取 `module_id` 末段为 `dexkit` 的 auxiliary 实例按整张实例表分到的备用端口——同时识别官方 `dounai/dexkit` 与本地目录 `local/dexkit`，多个 DexKit 实例按 `instance_id` 字典序取第一个；辅助角色不设 active 槽，所以这些实例一律从 18101 起。端点只按实例表计算，不看进程是否在跑。启动器在启动时、安装/卸载、登记/解除本地目录、切换 active、启停与每次启动实例前刷新清单；启动与空槽补位阶段的写入失败只记日志，其余操作命令的刷新失败向调用方报错。启动 shell 实例时把清单路径通过环境变量 `DOUNAI_ENDPOINTS_FILE` 注入子进程，其余角色不注入。
+**端点清单（`state/endpoints.json`）**：启动器是上游端点的唯一写入方，总装层 Dounai 只读。清单形状为 `{ schema_version: 1, generated_at, endpoints }`，`endpoints` 只允许 `input` / `llm` / `output` / `dexkit` 四个键，值是 `http://127.0.0.1:<port>/`（末尾带斜杠的服务根）。`input` / `llm` / `output` 取各自 active 实例的规范端口（槽位为空时不写该项，让总装层保留默认值）；`dexkit` 取 `module_id` 末段为 `dexkit` 的 auxiliary 实例按整张实例表分到的备用端口——同时识别官方 `dounai/dexkit` 与本地目录 `local/dexkit`，多个 DexKit 实例按 `instance_id` 字典序取第一个；辅助角色不设 active 槽，所以这些实例一律从 18101 起。端点只按实例表计算，不看进程是否在跑。启动器在启动时、安装/卸载、登记/解除本地目录、切换 active 与每次启动实例前刷新清单；启动与空槽补位阶段的写入失败只记日志，其余操作命令的刷新失败向调用方报错。启动 shell 实例时把清单路径通过环境变量 `DOUNAI_ENDPOINTS_FILE` 注入子进程，其余角色不注入。
 
 第三方模块、目录实例与官方模块走同一状态机。卸载先检查实例是否运行，运行中直接拒绝；`remove_files` 时清掉 zip 实例的包目录、venv 与日志，dir 实例的源码目录永不删除，`data_dir` 不自动清理。凡写 venv 与删目录的路径共用同一把实例级互斥锁，同一实例的并发准备不会互相删除 `.staging`。目录实例启动前调 `observe_source` 与 `require_confirmed`，源码变更未确认时不自启。
 
