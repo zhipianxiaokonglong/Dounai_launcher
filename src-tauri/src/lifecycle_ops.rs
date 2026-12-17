@@ -439,7 +439,8 @@ pub fn refresh_endpoints(state: &AppStateV2, roles: &RolesDoc) -> Result<(), Str
     let doc = state.with_installed(|installed| {
         build_endpoints(installed, roles, &instances, &ports, utc_now())
     });
-    doc.validate().map_err(|error| format!("端点清单自检失败：{error}"))?;
+    doc.validate()
+        .map_err(|error| format!("端点清单自检失败：{error}"))?;
     let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| format!("序列化端点清单失败：{e}"))?;
     launcher_core::state::write_bytes_atomic(&endpoints_file(&state.paths), &bytes)
         .map_err(|e| format!("写端点清单失败：{e}"))
@@ -457,11 +458,11 @@ pub fn load_endpoints(paths: &Paths) -> Result<Option<EndpointsDoc>, String> {
     if !path.is_file() {
         return Ok(None);
     }
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("读取端点清单失败：{e}"))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("读取端点清单失败：{e}"))?;
     let doc: EndpointsDoc =
         serde_json::from_str(&text).map_err(|e| format!("端点清单不是合法 JSON：{e}"))?;
-    doc.validate().map_err(|error| format!("端点清单校验失败：{error}"))?;
+    doc.validate()
+        .map_err(|error| format!("端点清单校验失败：{error}"))?;
     Ok(Some(doc))
 }
 

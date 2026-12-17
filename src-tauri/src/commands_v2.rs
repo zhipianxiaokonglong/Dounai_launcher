@@ -64,8 +64,8 @@ use launcher_core::m2::{semver_cmp, Category, InstanceSourceKind, Verdict, MAX_U
 use launcher_core::manifest::{ModuleManifestV2, Role};
 
 use crate::lifecycle_ops::{
-    all_instances, assign_ports, build_start_request, load_endpoints,
-    ordered_instances, package_dir, refresh_endpoints, write_manifest,
+    all_instances, assign_ports, build_start_request, load_endpoints, ordered_instances,
+    package_dir, refresh_endpoints, write_manifest,
 };
 use crate::lifecycle_runtime::Supervisor;
 use crate::m2_http::ReqwestCatalogFetcher;

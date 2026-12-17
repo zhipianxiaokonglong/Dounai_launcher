@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::lifecycle::{RoleSpec, RolesDoc};
-use crate::m2::installed::{Instance, InstalledState};
+use crate::m2::installed::{InstalledState, Instance};
 use crate::manifest::Role;
 
 /// 端点清单的 schema 版本。字段增删必须升版本，Dounai 侧按版本决定是否忽略。
@@ -42,8 +42,7 @@ impl EndpointsDoc {
             if !known_key(key) {
                 return Err(format!("端点清单含未知键：{key}"));
             }
-            validate_loopback_url(url)
-                .map_err(|error| format!("端点清单 {key} 非法：{error}"))?;
+            validate_loopback_url(url).map_err(|error| format!("端点清单 {key} 非法：{error}"))?;
         }
         Ok(())
     }
@@ -65,10 +64,7 @@ pub fn validate_loopback_url(url: &str) -> Result<(), String> {
     if !matches!(host_name, "127.0.0.1" | "localhost" | "::1") {
         return Err("只接受回环地址".into());
     }
-    let port = host
-        .rsplit_once(':')
-        .map(|(_, p)| p)
-        .ok_or("地址缺端口")?;
+    let port = host.rsplit_once(':').map(|(_, p)| p).ok_or("地址缺端口")?;
     let port: u16 = port.parse().map_err(|_| "端口非法")?;
     if port == 0 {
         return Err("端口非法".into());
@@ -110,7 +106,10 @@ pub fn build_endpoints(
         };
         let id = state.active.get(key);
         let instance = id.and_then(|id| state.instances.get(id));
-        let port = instance.and_then(|i| ports.get(&i.instance_id)).copied().flatten();
+        let port = instance
+            .and_then(|i| ports.get(&i.instance_id))
+            .copied()
+            .flatten();
         if let (Some(port), Some(instance)) = (port, instance) {
             if instance.role == role {
                 if let Some(url) = endpoint_url(host, port, roles.spec(role)) {
@@ -181,9 +180,18 @@ mod tests {
         let mut s = InstalledState::new();
         s.active.insert("input".into(), "input@stable".into());
         s.active.insert("llm".into(), "llm@stable".into());
-        s.instances.insert("input@stable".into(), instance("input@stable", "dounai/dounai-input", Role::Input));
-        s.instances.insert("llm@stable".into(), instance("llm@stable", "dounai/omninexus", Role::Llm));
-        s.instances.insert("dexkit@nightly".into(), instance("dexkit@nightly", DEXKIT_MODULE_ID, Role::Auxiliary));
+        s.instances.insert(
+            "input@stable".into(),
+            instance("input@stable", "dounai/dounai-input", Role::Input),
+        );
+        s.instances.insert(
+            "llm@stable".into(),
+            instance("llm@stable", "dounai/omninexus", Role::Llm),
+        );
+        s.instances.insert(
+            "dexkit@nightly".into(),
+            instance("dexkit@nightly", DEXKIT_MODULE_ID, Role::Auxiliary),
+        );
         s
     }
 
