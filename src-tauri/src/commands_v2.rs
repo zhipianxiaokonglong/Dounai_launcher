@@ -1178,6 +1178,11 @@ fn wait_for_activation(
                         _ => "实例启动失败".into(),
                     });
                 }
+                // 进程在启动阶段就以 0 退出：状态机按正常停止记（不再标 Failed），
+                // 但激活不能把「刚起来就没了」当成成功，也不能空等探测超时。
+                if snap.phase == Phase::Stopped {
+                    return Err("实例启动后立即退出".into());
+                }
                 if snap.health == ProbeState::Unhealthy {
                     return Err("健康检查未通过".into());
                 }

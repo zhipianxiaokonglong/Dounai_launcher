@@ -235,12 +235,19 @@ impl LifecycleState {
         if entry.phase == Phase::Stopped {
             return;
         }
-        entry.exit_code = code;
         entry.pid = None;
-        if entry.phase == Phase::Stopping {
+        // 退出码 0 表示进程自己正常结束（例：Dounai 托盘点退出会 app.exit(0)）。
+        // 启动器无法知道用户点了哪里，只能按退出码语义判定：0 是正常停止，
+        // 非 0 / 未提供退出码才算异常。否则主动退出会被标成「异常退出 0」。
+        if entry.phase == Phase::Stopping || code == Some(0) {
             entry.phase = Phase::Stopped;
+            entry.health = ProbeState::NotChecked;
+            entry.contract = ProbeState::NotChecked;
+            entry.exit_code = None;
+            entry.last_error = None;
         } else {
             entry.phase = Phase::Failed;
+            entry.exit_code = code;
             entry.last_error = Some(match code {
                 Some(c) => format!("进程退出，退出码 {c}"),
                 None => "进程终止，未提供退出码".into(),

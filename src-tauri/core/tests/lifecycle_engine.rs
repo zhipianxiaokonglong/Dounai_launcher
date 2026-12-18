@@ -132,6 +132,42 @@ fn healthy_then_crash_marks_failed_with_exit_code() {
 }
 
 #[test]
+fn clean_exit_code_zero_marks_stopped_not_failed() {
+    let mut state = LifecycleState::default();
+    let ticket = state.allocate_ticket();
+    state.begin_start("a", ticket).unwrap();
+    state.attach_process("a", ticket, 4242).unwrap();
+    state
+        .mark_probe("a", ticket, ProbeState::Healthy, ProbeState::Healthy)
+        .unwrap();
+    state.mark_healthy("a", ticket).unwrap();
+    assert_eq!(state.get("a").unwrap().phase, Phase::Running);
+
+    // 托盘主动退出走 app.exit(0)，对启动器就是「子进程以 0 正常结束」。
+    // 不能标成 Failed，否则界面误报「异常退出 0」。
+    state.mark_exited("a", Some(0));
+    let snap = state.get("a").unwrap();
+    assert_eq!(snap.phase, Phase::Stopped);
+    assert_eq!(snap.exit_code, None);
+    assert_eq!(snap.last_error, None);
+    assert_eq!(state.running().len(), 0);
+}
+
+#[test]
+fn exit_without_code_still_marks_failed() {
+    let mut state = LifecycleState::default();
+    let ticket = state.allocate_ticket();
+    state.begin_start("a", ticket).unwrap();
+    state.attach_process("a", ticket, 4242).unwrap();
+
+    state.mark_exited("a", None);
+    let snap = state.get("a").unwrap();
+    assert_eq!(snap.phase, Phase::Failed);
+    assert_eq!(snap.exit_code, None);
+    assert!(snap.last_error.as_deref().unwrap().contains("未提供退出码"));
+}
+
+#[test]
 fn incompatible_contract_blocks_activation() {
     let mut state = LifecycleState::default();
     let ticket = state.allocate_ticket();
